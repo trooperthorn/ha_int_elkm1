@@ -17,6 +17,7 @@ from .entity import ElkEntity, async_add_dynamic_entities
 from .helpers.troublestatus import TROUBLE_INDEX_NAMES
 from .models import ElkRuntimeData
 from .programming import ProgrammingTracker, async_get_tracker
+from .protocol import OPENING_ZONE_DEFINITIONS
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -38,8 +39,10 @@ _DEVICE_CLASS_MAP: dict[int, BinarySensorDeviceClass] = {
     25: BinarySensorDeviceClass.MOISTURE,
 }
 
-# Entry/exit and perimeter-instant zones count as door/window openings for the per-area sensor.
-_OPENING_DEFINITIONS = {1, 2, 3}
+# The zone bypass entity service writes to the panel's single command buffer.
+PARALLEL_UPDATES = 1
+
+_OPENING_DEFINITIONS = OPENING_ZONE_DEFINITIONS
 
 
 async def async_setup_entry(
@@ -329,6 +332,7 @@ class ElkAreaOpeningsBinarySensor(ElkEntity, BinarySensorEntity):
 
     _attr_device_class = BinarySensorDeviceClass.OPENING
     _attr_translation_key = "area_openings"
+    _unrecorded_attributes = frozenset({"open_zones"})
 
     def __init__(
         self,
@@ -343,43 +347,23 @@ class ElkAreaOpeningsBinarySensor(ElkEntity, BinarySensorEntity):
         self._attr_unique_id = f"{config_entry.entry_id}_area_{area_num}_openings"
         self._attr_translation_placeholders = {"area_num": str(area_num)}
 
-    def _get_enum_value(self, obj: Any, default: int = 0) -> int:
-        if hasattr(obj, "value"):
-            return int(obj.value)
-        if isinstance(obj, str):
-            return int(obj) if obj.isdigit() else default
-        return int(obj) if isinstance(obj, (int, float)) else default
-
-    def _area_opening_zones(self) -> list[Any]:
-        """Return configured door/window zones assigned to this area."""
+    def _open_zones(self) -> list[str]:
+        """Names of this area's open door/window zones, computed once per snapshot."""
         if not self.coordinator.data:
             return []
-        return [
-            zone
-            for zone in self.coordinator.data.zones
-            if zone.configured
-            and self._get_enum_value(getattr(zone, "area", -1)) == self._area_index
-            and self._get_enum_value(getattr(zone, "definition", 0)) in _OPENING_DEFINITIONS
-        ]
+        return self.coordinator.data.open_openings_by_area.get(self._area_index, [])
 
     @property
     @override
     def is_on(self) -> bool:
         """Return True if any door/window zone in this area is open."""
-        return any(
-            self._get_enum_value(getattr(zone, "logical_status", 0)) == 2
-            for zone in self._area_opening_zones()
-        )
+        return bool(self._open_zones())
 
     @property
     @override
     def extra_state_attributes(self) -> dict[str, Any]:
         """List which zones are currently open, for automation/debugging use."""
-        open_zones = [
-            zone.name
-            for zone in self._area_opening_zones()
-            if self._get_enum_value(getattr(zone, "logical_status", 0)) == 2
-        ]
+        open_zones = self._open_zones()
         return {
             "open_zones": open_zones,
             "open_zones_count": len(open_zones),

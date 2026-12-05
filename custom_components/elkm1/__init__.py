@@ -39,6 +39,7 @@ from .helpers.panel_settings import verify_panel_configuration
 from .models import ElkRuntimeData
 from .programming import async_get_tracker
 from .services import async_setup_services
+from .util import async_migrate_arm_request_unique_id
 
 if TYPE_CHECKING:
     ElkM1ConfigEntry = ConfigEntry[ElkRuntimeData]
@@ -194,6 +195,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ElkM1ConfigEntry) -> boo
         **create_elk_system_device_info(entry, sw_version=coordinator.data.panel_version),
     )
 
+    await async_migrate_arm_request_unique_id(hass, entry.entry_id, prefix)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
     loaded_options = dict(entry.options)

@@ -135,7 +135,7 @@ async def test_async_setup_raises_update_failed_on_timeout(hass):
 
 @pytest.mark.parametrize("_patch_login", [True], indirect=True)
 async def test_sd_reply_notifies_coordinator_listeners(hass, _patch_login):
-    """An "SD" (element name) reply must wake up coordinator.async_add_listener subscribers."""
+    """An "SD" (element name) reply wakes coordinator listeners once its burst settles."""
     coordinator = _make_coordinator(hass)
     await coordinator._async_setup()
     assert coordinator._elk is not None
@@ -151,7 +151,9 @@ async def test_sd_reply_notifies_coordinator_listeners(hass, _patch_login):
     coordinator._elk._notifier.notify(
         "SD", {"desc_type": 0, "unit": 0, "desc": "Front Door", "show_on_keypad": False}
     )
+    assert calls == 0
 
+    await asyncio.sleep(0.15)
     assert calls == 1
     await coordinator.async_shutdown()
     await coordinator.async_disconnect()
@@ -1533,3 +1535,128 @@ async def test_switching_between_armed_modes_asks_to_disarm_first(hass):
 
     assert err.value.translation_key == "disarm_first"
     area.arm.assert_not_called()
+
+
+# --------------------------------------------------------------------------
+# Push coalescing
+# --------------------------------------------------------------------------
+
+
+def _push_elk(zone_count: int = 3):
+    """An elk-shaped object whose elements record their callbacks."""
+
+    def _element(index: int):
+        element = MagicMock()
+        element.index = index
+        element.callbacks = []
+        element.add_callback.side_effect = element.callbacks.append
+        return element
+
+    collections = {
+        name: [_element(i) for i in range(count)]
+        for name, count in (
+            ("areas", 1),
+            ("zones", zone_count),
+            ("outputs", 1),
+            ("tasks", 0),
+            ("thermostats", 0),
+            ("lights", 0),
+            ("counters", 0),
+            ("settings", 0),
+            ("keypads", 1),
+        )
+    }
+    return SimpleNamespace(**collections)
+
+
+def _coalescing_coordinator(hass, zone_count: int = 3):
+    coordinator = _make_coordinator(hass)
+    coordinator._elk = _push_elk(zone_count)
+    coordinator._build_normalized_data = MagicMock(return_value=coordinator.data)
+    coordinator.async_set_updated_data = MagicMock()
+    coordinator._register_push_callbacks()
+    return coordinator
+
+
+async def test_a_burst_of_zone_changes_publishes_one_snapshot(hass):
+    coordinator = _coalescing_coordinator(hass, zone_count=200)
+
+    for zone in coordinator._elk.zones:
+        for callback in zone.callbacks:
+            callback(zone, {"logical_status": 2})
+    coordinator._elk.outputs[0].callbacks[0](coordinator._elk.outputs[0], {})
+    coordinator.async_set_updated_data.assert_not_called()
+
+    await asyncio.sleep(0.15)
+
+    coordinator._build_normalized_data.assert_called_once()
+    coordinator.async_set_updated_data.assert_called_once()
+
+
+async def test_an_area_change_publishes_at_once_and_absorbs_the_pending_push(hass):
+    coordinator = _coalescing_coordinator(hass)
+    zone = coordinator._elk.zones[0]
+    zone.callbacks[0](zone, {"logical_status": 2})
+    area = coordinator._elk.areas[0]
+
+    area.callbacks[0](area, {"armed_status": 1})
+
+    coordinator.async_set_updated_data.assert_called_once()
+    assert coordinator._push_handle is None
+    await asyncio.sleep(0.15)
+    coordinator.async_set_updated_data.assert_called_once()
+
+
+async def test_description_sync_joins_the_coalesced_push(hass):
+    coordinator = _coalescing_coordinator(hass)
+    for unit in range(20):
+        coordinator._handle_description_sync(2, unit, f"User {unit}", False)
+    coordinator.async_set_updated_data.assert_not_called()
+
+    await asyncio.sleep(0.15)
+
+    coordinator.async_set_updated_data.assert_called_once()
+
+
+async def test_disconnect_drops_a_pending_push(hass):
+    coordinator = _coalescing_coordinator(hass)
+    coordinator.async_set_update_error = MagicMock()
+    zone = coordinator._elk.zones[0]
+    zone.callbacks[0](zone, {})
+
+    coordinator._handle_disconnected()
+    await asyncio.sleep(0.15)
+
+    coordinator.async_set_updated_data.assert_not_called()
+    coordinator.async_set_update_error.assert_called_once()
+
+
+async def test_shutdown_drops_a_pending_push(hass):
+    coordinator = _coalescing_coordinator(hass)
+    zone = coordinator._elk.zones[0]
+    zone.callbacks[0](zone, {})
+
+    await coordinator.async_shutdown()
+    await asyncio.sleep(0.15)
+
+    coordinator.async_set_updated_data.assert_not_called()
+
+
+def test_snapshot_groups_open_door_zones_by_area(hass):
+    coordinator = _make_coordinator(hass)
+    door = SimpleNamespace(
+        index=0,
+        name="Front Door",
+        configured=True,
+        logical_status=ZoneLogicalStatus.VIOLATED,
+        definition=ZoneType.BURGLAR_ENTRY_EXIT_1,
+        area=1,
+        temperature=-60,
+        triggered_alarm=False,
+    )
+    coordinator._elk = _normalized_elk(_area(), zones=[door])
+    coordinator._elk.users = MagicMock()
+
+    data = coordinator._build_normalized_data()
+
+    assert data.open_openings_by_area == {1: ["Front Door"]}

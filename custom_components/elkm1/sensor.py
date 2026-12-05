@@ -89,6 +89,8 @@ class ElkActiveZonesSensor(ElkSensor):
 
     _attr_native_unit_of_measurement = "Zones"
     _attr_translation_key = "active_zones"
+    # Changes with every zone fault; the count is the recorded state.
+    _unrecorded_attributes = frozenset({"open_entities"})
 
     def __init__(self, coordinator: ElkDataUpdateCoordinator, config_entry: ConfigEntry) -> None:
         """Initialize the active zones sensor."""
@@ -117,6 +119,8 @@ class ElkPanel(ElkSensor):
 
     _attr_translation_key = "panel"
     _attr_entity_category = EntityCategory.DIAGNOSTIC
+    # Derived text of the raw string, which stays recorded.
+    _unrecorded_attributes = frozenset({"system_trouble_status_parsed"})
 
     def __init__(self, coordinator: ElkDataUpdateCoordinator, config_entry: ConfigEntry) -> None:
         """Initialize the panel sensor."""
