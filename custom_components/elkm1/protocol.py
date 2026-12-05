@@ -4,6 +4,7 @@ classification)."""
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Any
 
 # ELK-M1 RS-232 ASCII Protocol v1.90, section 4.2.13.
@@ -17,6 +18,8 @@ _NUMERIC_ERRORS = (TypeError, ValueError)
 
 # ELK-M1 RS-232 ASCII Protocol v1.90, section 4.40.3.
 FIRE_ZONE_DEFINITIONS = frozenset((10, 11, 12))
+# Entry/exit and perimeter-instant zones count as door/window openings.
+OPENING_ZONE_DEFINITIONS = frozenset((1, 2, 3))
 
 
 def protocol_value(value: Any, default: str = "0") -> str:
@@ -36,6 +39,22 @@ def numeric_value(value: Any, default: int = 0) -> int:
         return int(raw)
     except _NUMERIC_ERRORS:
         return default
+
+
+def open_openings_by_area(zones: Iterable[Any]) -> dict[int, list[str]]:
+    """Group the names of violated door/window zones by 0-based area index."""
+    grouped: dict[int, list[str]] = {}
+    for zone in zones:
+        if not zone.configured:
+            continue
+        # ZoneLogicalStatus 2 = violated.
+        if numeric_value(getattr(zone, "logical_status", 0)) != 2:
+            continue
+        if numeric_value(getattr(zone, "definition", 0)) not in OPENING_ZONE_DEFINITIONS:
+            continue
+        area = numeric_value(getattr(zone, "area", -1), -1)
+        grouped.setdefault(area, []).append(zone.name)
+    return grouped
 
 
 def alarm_is_active(state: str) -> bool:

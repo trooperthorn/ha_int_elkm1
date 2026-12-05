@@ -670,3 +670,16 @@ route a prefix-less call to the only panel; device actions resolve their panel f
 source. Entity services are not wrapped in `verify_domain_control`: core already checks
 control permission on each target entity.
 
+## 2026-12-04, the coordinator coalesces snapshots, except for areas
+
+Every element callback used to rebuild the full `ElkPanelData` snapshot and
+notify every entity. A connect or resync reports each zone, output and name
+in turn, so a large panel did hundreds of rebuilds, each fanning out to
+hundreds of entities. Element callbacks now schedule one push per 0.1 s
+window. Area callbacks, and the handlers for IC, RP, SS and login, publish at
+once and absorb any pending push, so the alarm entity and code attribution
+see no added delay. A disconnect or shutdown cancels a pending push, since a
+late push would mark the coordinator successful after the panel went away.
+The extra `async_update_listeners()` on every SD reply is gone; element names
+already arrive through the element callbacks, and the SD handler only joins
+the coalesced push so the last user's name refreshes.
