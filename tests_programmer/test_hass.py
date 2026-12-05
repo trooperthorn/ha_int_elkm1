@@ -111,3 +111,23 @@ async def test_bad_token_and_restart_flag(core: tuple[FakeCore, HomeAssistant]) 
         await bad.set_entry_disabled("e1", True)
     assert await ha.set_entry_disabled("e1", True) is False
     await asyncio.sleep(0)
+
+
+async def test_silent_core_websocket_times_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    """P-M8: a core that accepts the socket and never answers cannot hold the release forever."""
+    from elk_programmer import hass as hass_mod
+
+    async def silent(ws: websockets.ServerConnection) -> None:
+        # Accept, say nothing, and end when the client gives up.
+        await ws.wait_closed()
+
+    monkeypatch.setattr(hass_mod, "WS_RECV_TIMEOUT", 0.1)
+    server = await websockets.serve(silent, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    try:
+        ha = HomeAssistant("tok", ws_url=f"ws://127.0.0.1:{port}")
+        with pytest.raises(HomeAssistantError, match="in time"):
+            await asyncio.wait_for(ha.set_entry_disabled("e1", True), 5)
+    finally:
+        server.close()
+        await server.wait_closed()

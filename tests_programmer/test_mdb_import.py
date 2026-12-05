@@ -65,3 +65,12 @@ def test_list_and_import() -> None:
     assert zone["ZnZoneName"] == "Garage"
     assert zone["ZnFunction"] == 4
     assert zone["ZnRCAlarm"] == 0x13
+
+
+def test_mdb_connection_string_values_are_escaped() -> None:
+    from elk_programmer.storage.mdb_import import connection_string
+
+    text = connection_string("C:\\x.mdb", "pw};DRIVER={evil", "C:\\w.mdw")
+    # The closing brace is doubled and the whole value braced, so it stays one attribute.
+    assert "PWD={pw}};DRIVER={evil};" in text
+    assert "DBQ={C:\\x.mdb};SystemDB={C:\\w.mdw};" in text

@@ -47,6 +47,16 @@ WORKGROUP_FILE = "SOps2.mdw"
 WORKGROUP_USER = "ElkRP"
 
 
+def odbc_value(value: str) -> str:
+    """Quote one ODBC connection-string value.
+
+    Braces make ``;`` and ``=`` literal inside the value, and a closing brace
+    is doubled, so a path or password cannot end its attribute and add
+    another (``...;DRIVER=...``).
+    """
+    return "{" + value.replace("}", "}}") + "}"
+
+
 def connection_string(path: str, password: str, workgroup: str | None = None) -> str:
     """ODBC string for an ElkRP database.
 
@@ -57,8 +67,8 @@ def connection_string(path: str, password: str, workgroup: str | None = None) ->
     if workgroup is None:
         workgroup = str(Path(path).with_name(WORKGROUP_FILE))
     return (
-        f"DRIVER={{Microsoft Access Driver (*.mdb, *.accdb)}};DBQ={path};"
-        f"SystemDB={workgroup};UID={WORKGROUP_USER};PWD={password};"
+        f"DRIVER={{Microsoft Access Driver (*.mdb, *.accdb)}};DBQ={odbc_value(path)};"
+        f"SystemDB={odbc_value(workgroup)};UID={WORKGROUP_USER};PWD={odbc_value(password)};"
     )
 
 

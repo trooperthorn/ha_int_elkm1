@@ -6,7 +6,7 @@ import asyncio
 
 import pytest
 
-from elk_programmer.protocol import messages as m
+from elk_programmer.protocol import messages as m, session as session_mod
 from elk_programmer.protocol.framing import encode_frame
 from elk_programmer.protocol.session import Disconnected, Session, Timeout, WrongReply
 
@@ -101,4 +101,92 @@ async def test_close_sends_disconnect_and_closes_transport() -> None:
     panel.replies = [framed(bytes([0x7F, 0, 0, 0xA5]))]
     await session.close()
     assert panel.sent[-1] == framed(m.disconnect().body)
+    assert panel.closed
+
+
+class BrokenPanel(FakePanel):
+    """Every write fails the way a reset TCP connection does."""
+
+    async def write(self, data: bytes) -> None:
+        raise ConnectionResetError("reset by peer")
+
+
+async def test_tcp_read_raises_disconnected_at_eof() -> None:
+    """P-M2: at EOF StreamReader.read returns b"" at once; the session must not spin on it."""
+    reader = asyncio.StreamReader()
+    reader.feed_eof()
+    transport = session_mod.TcpTransport(reader, None)  # type: ignore[arg-type]
+    with pytest.raises(Disconnected):
+        await transport.read(5.0)
+
+    class EofTransport:
+        writes = 0
+
+        async def write(self, data: bytes) -> None:
+            self.writes += 1
+
+        read = transport.read
+
+        async def close(self) -> None:
+            pass
+
+    session = Session(EofTransport())
+    req = m.Request(bytes([0x03, 0, 0, 1]), expect=0x03, attempts=3, timeout_ms=5000)
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    with pytest.raises(Disconnected):
+        await session.send_receive(req)
+    # Raised on the first attempt, not after three 5-second waits of busy looping.
+    assert loop.time() - started < 1.0
+
+
+async def test_open_connection_has_a_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    """P-M8: a panel address that never answers cannot hang the connect forever."""
+
+    async def never(*args: object, **kwargs: object) -> None:
+        await asyncio.sleep(3600)
+
+    monkeypatch.setattr(session_mod.asyncio, "open_connection", never)
+    monkeypatch.setattr(session_mod, "CONNECT_TIMEOUT", 0.05)
+    with pytest.raises(TimeoutError):
+        await session_mod.TcpTransport.connect("192.0.2.1", 2101)
+
+
+async def test_empty_frame_is_a_wrong_reply_not_an_index_error() -> None:
+    panel = FakePanel()
+    session = Session(panel)
+    # DLE STX DLE ETX and the CRC of nothing (zero): a valid frame with an empty body.
+    panel.replies = [bytes([0x10, 0x02, 0x10, 0x03, 0x00, 0x00])]
+    req = m.Request(bytes([0x03, 0, 0, 1]), expect=0x03, attempts=1, timeout_ms=200)
+    with pytest.raises(WrongReply, match="empty"):
+        await session.send_receive(req)
+
+
+async def test_trace_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(session_mod, "TRACE_MAX", 10)
+    panel = FakePanel()
+    session = Session(panel)
+    req = m.Request(bytes([0x03, 0, 0, 1]), expect=0x03, attempts=1, timeout_ms=10)
+    for _ in range(30):
+        with pytest.raises(Timeout):
+            await session.send_receive(req)
+    assert len(session.trace) == 10
+
+
+async def test_close_closes_the_transport_even_when_the_disconnect_fails() -> None:
+    panel = BrokenPanel()
+    session = Session(panel)
+    await session.close()
+    assert panel.closed
+
+
+async def test_keepalive_failure_reports_the_session_lost(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A dead keepalive closes the transport and tells the owner to drop the session."""
+    monkeypatch.setattr(session_mod, "KEEPALIVE_TICK", 0.01)
+    monkeypatch.setattr(session_mod, "KEEPALIVE_INTERVAL", 0.0)
+    panel = BrokenPanel()
+    lost: list[Session] = []
+    session = Session(panel, on_lost=lost.append)
+    await asyncio.wait_for(session._keepalive_loop(), 2.0)
+    assert lost == [session]
     assert panel.closed

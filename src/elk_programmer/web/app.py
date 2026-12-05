@@ -8,44 +8,81 @@ Two modes, chosen by the ``ELK_PROGRAMMER_MODE`` environment variable:
 
 - ``standalone`` (default): bound to localhost on a workstation; no
   authentication of its own beyond that bind.
-- ``app``: behind Home Assistant ingress. Every request must carry an
-  allow-listed ``X-Remote-User-Id`` header, every API call needs a session
-  opened with the app passphrase, writes need a stepped-up session, and the
-  service stops itself when idle. See docs/app.md.
+- ``app``: behind Home Assistant ingress. Every request must come from the
+  Supervisor's ingress proxy and carry an allow-listed ``X-Remote-User-Id``
+  header, every API call needs a session opened with the app passphrase,
+  writes need a stepped-up session, and the service stops itself when idle.
+  See docs/programmer/app.md.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import csv
+import hashlib
 import json
 import logging
 import os
+from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from importlib import resources
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any, Literal
+from urllib.parse import urlsplit
 
 import httpx
 import uvicorn
-from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi import (
+    FastAPI,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+    WebSocket,
+    WebSocketDisconnect,
+)
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+from starlette.requests import HTTPConnection
 
 from .. import __version__
 from ..hass import HomeAssistant, HomeAssistantError, IntegrationRelease
 from ..model import specs
-from ..model.account import Account
+from ..model.account import Account, ConnectionModel
 from ..model.records import decode_record, encode_record, explain_flags
 from ..protocol import messages as m
 from ..protocol.framing import encode_frame
 from ..protocol.panel import UNMAPPED_REASON, WIRE, wire_for
-from ..protocol.session import SerialTransport, Session, SessionError, TcpTransport, TraceEntry
-from ..protocol.sync import RECEIVE_ORDER, ReceiveReport, receive_all, send_record, verify_record
-from ..security import AccessControl, AuthError, LockedOut, NotSetUp, Session as AuthSession
+from ..protocol.session import (
+    SerialTransport,
+    Session,
+    SessionError,
+    TcpTransport,
+    TraceEntry,
+    WriteRefused,
+)
+from ..protocol.sync import (
+    RECEIVE_ORDER,
+    ReceiveReport,
+    read_record,
+    receive_all,
+    send_record,
+    verify_record,
+)
+from ..security import (
+    INGRESS_PROXY,
+    PASSPHRASE_MAX,
+    AccessControl,
+    AuthError,
+    LockedOut,
+    NotSetUp,
+    Session as AuthSession,
+)
 from ..soc_push import SocPusher
 
 _LOGGER = logging.getLogger(__name__)
@@ -53,6 +90,20 @@ _LOGGER = logging.getLogger(__name__)
 STATIC = Path(__file__).parent / "static"
 SESSION_COOKIE = "elk_session"
 LOCAL_USER = "local"
+STANDALONE_PORT = 8765
+APP_PORT = 8099
+# Tables whose records carry codes: user codes in ``user``, the installer code in
+# ``global``. Their payloads are never written to the audit log.
+SECRET_TABLES = frozenset({specs.USER.name, specs.GLOBAL.name})
+CONTENT_SECURITY_POLICY = (
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data:; connect-src 'self'; font-src 'self'; object-src 'none'; "
+    "base-uri 'none'; form-action 'self'; frame-ancestors 'self'"
+)
+
+
+def _env_list(value: str) -> list[str]:
+    return [v.strip() for v in value.split(",") if v.strip()]
 
 
 class Settings:
@@ -88,6 +139,14 @@ class Settings:
             "yes",
         )
         self.supervisor_token = env.get("SUPERVISOR_TOKEN", "")
+        # Host headers the service answers. Standalone binds 127.0.0.1, so only
+        # local names are valid there, which defeats DNS rebinding. Under ingress
+        # the Host is whatever name the user reaches Home Assistant by, which the
+        # app cannot know; the ingress source check is the control in that mode.
+        default_hosts = "*" if self.app_mode else "127.0.0.1,localhost"
+        self.allowed_hosts = _env_list(env.get("ELK_PROGRAMMER_ALLOWED_HOSTS", default_hosts))
+        # Extra WebSocket origins accepted besides the request's own host.
+        self.allowed_origins = frozenset(_env_list(env.get("ELK_PROGRAMMER_ALLOWED_ORIGINS", "")))
 
     @property
     def app_mode(self) -> bool:
@@ -111,6 +170,10 @@ class State:
         self.access = AccessControl(settings.data_dir, settings.allowed_users)
         self.idle_task: asyncio.Task[None] | None = None
         self._sends: set[asyncio.Future[None]] = set()
+        self._background: set[asyncio.Future[None]] = set()
+        # One connect or disconnect at a time, so two concurrent connects cannot
+        # both pass the "already connected" check and leak a transport.
+        self.panel_lock = asyncio.Lock()
         self.hass: HomeAssistant | None = None
         self.release: IntegrationRelease | None = None
         self.soc: SocPusher | None = None
@@ -130,6 +193,16 @@ class State:
             task = asyncio.ensure_future(_safe_send(ws, text, self))
             self._sends.add(task)
             task.add_done_callback(self._sends.discard)
+
+    def on_session_lost(self, session: Session) -> None:
+        """The keepalive found the panel gone: forget the session and hand the panel back."""
+        if self.session is not session:
+            return
+        self.session = None
+        self.access.audit.record("panel_lost", "", "")
+        task = asyncio.ensure_future(_release_after_loss())
+        self._background.add(task)
+        task.add_done_callback(self._background.discard)
 
     def on_trace(self, entry: TraceEntry) -> None:
         shown = entry.body
@@ -155,6 +228,11 @@ async def _safe_send(ws: WebSocket, payload: str, state: State) -> None:
 
 settings = Settings()
 state = State(settings)
+
+
+async def _release_after_loss() -> None:
+    await _restore_integration("", "")
+    await _end_claim("", "")
 
 
 async def _idle_watch() -> None:
@@ -201,10 +279,50 @@ async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
         state.idle_task.cancel()
 
 
-app = FastAPI(title="Elk Programmer", version=__version__, lifespan=_lifespan)
+# No interactive docs or schema: they would list every endpoint to anyone who
+# reaches the port, and nothing here is a public API.
+app = FastAPI(
+    title="Elk Programmer",
+    version=__version__,
+    lifespan=_lifespan,
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
+)
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.allowed_hosts)
 
 
-def _remote_user(request: Request) -> tuple[str, str]:
+def _from_ingress(conn: HTTPConnection) -> bool:
+    """True when the peer is the Supervisor's ingress proxy.
+
+    The address is the TCP peer, not a forwarded header: the service runs
+    without proxy-header rewriting so a client cannot claim to be the proxy.
+    """
+    return conn.client is not None and conn.client.host == INGRESS_PROXY
+
+
+def _origin_allowed(conn: HTTPConnection) -> bool:
+    """A browser WebSocket's Origin must be this service's own host.
+
+    Browsers do not apply the same-origin policy to WebSockets, so without
+    this any page the operator visits could open the trace socket
+    (cross-site WebSocket hijacking). Non-browser clients send no Origin.
+    """
+    origin = conn.headers.get("origin")
+    if origin is None:
+        return True
+    if origin in settings.allowed_origins:
+        return True
+    netloc = urlsplit(origin).netloc.lower()
+    hosts = {
+        conn.headers.get("host", "").lower(),
+        conn.headers.get("x-forwarded-host", "").lower(),
+    }
+    hosts.discard("")
+    return bool(netloc) and netloc in hosts
+
+
+def _remote_user(request: HTTPConnection) -> tuple[str, str]:
     if not settings.app_mode:
         return LOCAL_USER, "local operator"
     return (
@@ -215,20 +333,25 @@ def _remote_user(request: Request) -> tuple[str, str]:
     )
 
 
-def _auth_session(request: Request) -> AuthSession | None:
+def _auth_session(request: HTTPConnection, touch: bool = True) -> AuthSession | None:
     user_id, _ = _remote_user(request)
-    return state.access.resolve(request.cookies.get(SESSION_COOKIE), user_id)
+    return state.access.resolve(request.cookies.get(SESSION_COOKIE), user_id, touch=touch)
 
 
 OPEN_PATHS = ("/api/auth/", "/api/version")
+# Background polls from an open page; they must not keep a session or the app alive.
+PASSIVE_PATHS = frozenset({"/api/panel/status", "/api/auth/status"})
 
 
 @app.middleware("http")
 async def access_gate(
     request: Request, call_next: Callable[[Request], Awaitable[Response]]
 ) -> Response:
-    """App mode: allow-list on every request, session on every API call."""
+    """App mode: ingress source and allow-list on every request, session on every API call."""
     if settings.app_mode:
+        if not _from_ingress(request):
+            # Not audited: anything on the hassio network could fill the log.
+            return JSONResponse({"detail": "only reachable through Home Assistant ingress"}, 403)
         user_id, _ = _remote_user(request)
         if not state.access.user_allowed(user_id):
             state.access.audit.record("refused", user_id, "", path=request.url.path)
@@ -239,10 +362,14 @@ async def access_gate(
         if (
             path.startswith("/api/")
             and not path.startswith(OPEN_PATHS)
-            and _auth_session(request) is None
+            and _auth_session(request, touch=path not in PASSIVE_PATHS) is None
         ):
             return JSONResponse({"detail": "log in with the app passphrase first"}, 401)
-    return await call_next(request)
+    response = await call_next(request)
+    response.headers.setdefault("Content-Security-Policy", CONTENT_SECURITY_POLICY)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    return response
 
 
 def _require_session(request: Request) -> AuthSession:
@@ -275,19 +402,22 @@ def _set_cookie(response: Response, request: Request, token: str) -> None:
     response.set_cookie(SESSION_COOKIE, token, httponly=True, samesite="strict", path=base)
 
 
+PassphraseText = Annotated[str, Field(max_length=PASSPHRASE_MAX)]
+
+
 class Passphrase(BaseModel):
-    passphrase: str
+    passphrase: PassphraseText
 
 
 class Rotation(BaseModel):
-    current: str
-    new: str
+    current: PassphraseText
+    new: PassphraseText
 
 
 @app.get("/api/auth/status")
 def auth_status(request: Request) -> dict[str, Any]:
     user_id, user_name = _remote_user(request)
-    session = _auth_session(request) if settings.app_mode else None
+    session = _auth_session(request, touch=False) if settings.app_mode else None
     return {
         "mode": settings.mode,
         "user_id": user_id,
@@ -349,14 +479,18 @@ def auth_step_up(body: Passphrase, request: Request) -> dict[str, Any]:
 
 
 @app.post("/api/auth/rotate")
-def auth_rotate(body: Rotation, request: Request) -> dict[str, Any]:
+def auth_rotate(body: Rotation, request: Request, response: Response) -> dict[str, Any]:
+    """Change the passphrase. Every session ends, this one included: log in again."""
     session = _require_session(request)
     if not settings.app_mode:
         raise HTTPException(400, "not in app mode")
     try:
         state.access.rotate(session, body.current, body.new)
+    except LockedOut as err:
+        raise HTTPException(429, str(err)) from err
     except (AuthError, ValueError) as err:
         raise HTTPException(400, str(err)) from err
+    response.delete_cookie(SESSION_COOKIE, path=request.headers.get("x-ingress-path", "") or "/")
     return {"ok": True}
 
 
@@ -451,7 +585,7 @@ def new_account(body: NewAccount, request: Request) -> dict[str, Any]:
     return account_summary()
 
 
-@app.get("/api/accounts/open/{name}")
+@app.post("/api/accounts/open/{name}")
 def open_account(name: str, request: Request) -> dict[str, Any]:
     path = settings.accounts_dir / name
     if not path.is_file() or path.suffix != ".json" or path.parent != settings.accounts_dir:
@@ -493,26 +627,46 @@ def account_summary() -> dict[str, Any]:
 
 
 class AccountHead(BaseModel):
-    name: str
-    notes: str = ""
-    connection: dict[str, Any]
+    name: str = Field(max_length=200)
+    notes: str = Field("", max_length=10_000)
+    connection: ConnectionModel
 
 
 @app.put("/api/account")
 def update_account(body: AccountHead) -> dict[str, Any]:
     state.account.name = body.name
     state.account.notes = body.notes
-    for k, v in body.connection.items():
-        if hasattr(state.account.connection, k):
-            setattr(state.account.connection, k, v)
+    # Only the fields the model knows, and only those the client sent; the old
+    # loop set any attribute the client named, dunder names included.
+    merged = {
+        **asdict(state.account.connection),
+        **body.connection.model_dump(exclude_unset=True),
+    }
+    state.account.connection = ConnectionModel.model_validate(merged).to_connection()
     return account_summary()
+
+
+def _spec(spec_name: str) -> specs.RecordSpec:
+    spec = specs.SPECS_BY_NAME.get(spec_name)
+    if spec is None:
+        raise HTTPException(404, "unknown table")
+    return spec
+
+
+def _spec_number(spec_name: str, number: int) -> specs.RecordSpec:
+    """The spec, after checking ``number`` is a record the table can hold."""
+    spec = _spec(spec_name)
+    if not spec.first <= number < spec.first + spec.count:
+        raise HTTPException(
+            400,
+            f"{spec.label} numbers run from {spec.first} to {spec.first + spec.count - 1}",
+        )
+    return spec
 
 
 @app.get("/api/records/{spec_name}")
 def list_records(spec_name: str) -> dict[str, Any]:
-    spec = specs.SPECS_BY_NAME.get(spec_name)
-    if spec is None:
-        raise HTTPException(404, "unknown table")
+    spec = _spec(spec_name)
     table = state.account.tables.get(spec_name, {})
     title_field = next((f.name for f in spec.fields if f.kind is specs.Kind.TEXT), None)
     items = []
@@ -524,18 +678,14 @@ def list_records(spec_name: str) -> dict[str, Any]:
 
 @app.get("/api/records/{spec_name}/{number}")
 def get_record(spec_name: str, number: int) -> dict[str, Any]:
-    spec = specs.SPECS_BY_NAME.get(spec_name)
-    if spec is None:
-        raise HTTPException(404, "unknown table")
+    spec = _spec_number(spec_name, number)
     rec = state.account.record(spec_name, number)
     return {"number": number, "record": _jsonable(rec), "hex": encode_record(spec, rec).hex(" ")}
 
 
 @app.put("/api/records/{spec_name}/{number}")
 def put_record(spec_name: str, number: int, body: dict[str, Any]) -> dict[str, Any]:
-    spec = specs.SPECS_BY_NAME.get(spec_name)
-    if spec is None:
-        raise HTTPException(404, "unknown table")
+    spec = _spec_number(spec_name, number)
     rec = state.account.record(spec_name, number)
     for f in (*spec.fields, *spec.extra):
         if f.name in body:
@@ -550,6 +700,7 @@ def put_record(spec_name: str, number: int, body: dict[str, Any]) -> dict[str, A
 
 @app.delete("/api/records/{spec_name}/{number}")
 def delete_record(spec_name: str, number: int) -> dict[str, Any]:
+    _spec_number(spec_name, number)
     state.account.tables.get(spec_name, {}).pop(number, None)
     return {"ok": True}
 
@@ -559,9 +710,9 @@ def _jsonable(rec: dict[str, Any]) -> dict[str, Any]:
 
 
 class MdbRequest(BaseModel):
-    path: str
-    password: str
-    account_id: str | None = None
+    path: str = Field(max_length=1024)
+    password: str = Field(max_length=256)
+    account_id: str | None = Field(None, max_length=64)
 
 
 @app.post("/api/import/mdb")
@@ -669,55 +820,73 @@ def connection_defaults() -> dict[str, Any]:
 
 
 class ConnectRequest(BaseModel):
-    method: str = "network"
-    host: str = ""
-    port: int = 2101
-    serial_port: str = ""
-    baud: int = 115200
-    rp_code: str
+    method: Literal["network", "serial"] = "network"
+    host: str = Field("", max_length=253)
+    port: int = Field(2101, ge=0, le=65535)
+    serial_port: str = Field("", max_length=255)
+    baud: int = Field(115200, ge=0, le=921600)
+    # ASCII digits only: \d would also admit other scripts' digits.
+    rp_code: str = Field(pattern=r"^[0-9]{1,6}$")
 
 
 @app.post("/api/panel/connect")
 async def panel_connect(body: ConnectRequest, request: Request) -> dict[str, Any]:
     _require_session(request)
+    async with state.panel_lock:
+        return await _connect(body, request)
+
+
+async def _connect(body: ConnectRequest, request: Request) -> dict[str, Any]:
     if state.session is not None:
         raise HTTPException(409, "already connected")
-    host = body.host or settings.default_host
-    port = body.port or settings.default_port
-    serial_port = body.serial_port or settings.default_serial_port
-    baud = body.baud or settings.default_baud
+    method: str = body.method
+    if settings.app_mode and settings.read_only:
+        # A read-only app reaches only the panel its options name; the request
+        # cannot point it at another host, port, or device.
+        method = "serial" if settings.default_method == "serial" else "network"
+        host, port = settings.default_host, settings.default_port
+        serial_port, baud = settings.default_serial_port, settings.default_baud
+    else:
+        host = body.host or settings.default_host
+        port = body.port or settings.default_port
+        serial_port = body.serial_port or settings.default_serial_port
+        baud = body.baud or settings.default_baud
+    target = serial_port if method == "serial" else host
     user_id, user_name = _remote_user(request)
     await _claim_session(user_id, user_name, "programming")
     await _release_integration(user_id, user_name)
+    transport: TcpTransport | None = None
+    connected = False
     try:
-        if body.method == "serial":
-            transport: TcpTransport = await SerialTransport.open(serial_port, baud)
-        else:
-            transport = await TcpTransport.connect(host, port)
-    except OSError as err:
-        _LOGGER.error("could not open panel transport (%s): %s", body.method, err)
-        await _restore_integration(user_id, user_name)
-        await _end_claim(user_id, user_name)
-        raise HTTPException(400, "could not open the connection to the panel") from err
-    session = Session(transport, on_trace=state.on_trace)
-    try:
-        info = await session.login(body.rp_code)
-    except SessionError as err:
-        await transport.close()
-        await _restore_integration(user_id, user_name)
-        await _end_claim(user_id, user_name)
-        _audit(
-            request,
-            "panel_login_failed",
-            method=body.method,
-            target=host if body.method != "serial" else body.serial_port,
-        )
-        raise HTTPException(400, f"login failed: {err}") from err
-    state.session = session
+        try:
+            if method == "serial":
+                transport = await SerialTransport.open(serial_port, baud)
+            else:
+                transport = await TcpTransport.connect(host, port)
+        except (OSError, TimeoutError) as err:
+            _LOGGER.error("could not open panel transport (%s): %s", method, err)
+            raise HTTPException(400, "could not open the connection to the panel") from err
+        session = Session(transport, on_trace=state.on_trace, on_lost=state.on_session_lost)
+        try:
+            info = await session.login(body.rp_code)
+        except (SessionError, OSError) as err:
+            _audit(request, "panel_login_failed", method=method, target=target)
+            raise HTTPException(400, f"login failed: {err}") from err
+        state.session = session
+        connected = True
+    finally:
+        # Whatever went wrong, including errors no handler above expected, the
+        # transport is closed and the integration and the claim are handed back.
+        if not connected:
+            if transport is not None:
+                with contextlib.suppress(Exception):
+                    await transport.close()
+            await _restore_integration(user_id, user_name)
+            await _end_claim(user_id, user_name)
     _audit(
         request,
         "panel_connect",
-        method=body.method,
+        method=method,
         firmware=info.firmware,
         serial=info.serial_number,
     )
@@ -726,12 +895,15 @@ async def panel_connect(body: ConnectRequest, request: Request) -> dict[str, Any
 
 @app.post("/api/panel/disconnect")
 async def panel_disconnect(request: Request) -> dict[str, Any]:
-    if state.session is not None:
-        await state.session.close()
-        state.session = None
-        _audit(request, "panel_disconnect")
-    await _restore_integration(*_remote_user(request))
-    await _end_claim(*_remote_user(request))
+    async with state.panel_lock:
+        if state.session is not None:
+            session, state.session = state.session, None
+            try:
+                await session.close()
+            finally:
+                _audit(request, "panel_disconnect")
+        await _restore_integration(*_remote_user(request))
+        await _end_claim(*_remote_user(request))
     return {"ok": True}
 
 
@@ -746,24 +918,22 @@ def panel_status() -> dict[str, Any]:
 
 
 class RecordRef(BaseModel):
-    spec: str
+    spec: str = Field(max_length=64)
     number: int
 
 
 @app.post("/api/panel/read")
 async def panel_read(body: RecordRef, request: Request) -> dict[str, Any]:
     _require_session(request)
+    spec = _spec_number(body.spec, body.number)
     if state.session is None:
         raise HTTPException(409, "not connected")
-    spec = specs.SPECS_BY_NAME[body.spec]
     try:
-        wire = wire_for(body.spec)
+        wire_for(body.spec)
     except LookupError as err:
         raise HTTPException(400, str(err)) from err
     try:
-        raw = await state.session.read_record(
-            wire.record, wire.item(body.number), wire.size, wire.sub
-        )
+        raw = await read_record(state.session, body.spec, body.number)
     except SessionError as err:
         raise HTTPException(502, str(err)) from err
     rec = decode_record(spec, raw)
@@ -783,7 +953,7 @@ class WriteRequest(RecordRef):
 
 @app.post("/api/panel/write")
 async def panel_write(body: WriteRequest, request: Request) -> dict[str, Any]:
-    spec = specs.SPECS_BY_NAME[body.spec]
+    spec = _spec_number(body.spec, body.number)
     try:
         wire = wire_for(body.spec)
     except LookupError as err:
@@ -799,6 +969,9 @@ async def panel_write(body: WriteRequest, request: Request) -> dict[str, Any]:
         raise HTTPException(409, "not connected")
     try:
         reply = await send_record(state.session, state.account, body.spec, body.number)
+    except WriteRefused as err:
+        _audit(request, "record_send_refused", table=body.spec, number=body.number, error=str(err))
+        raise HTTPException(409, str(err)) from err
     except SessionError as err:
         _audit(request, "record_send_failed", table=body.spec, number=body.number, error=str(err))
         raise HTTPException(502, str(err)) from err
@@ -807,10 +980,23 @@ async def panel_write(body: WriteRequest, request: Request) -> dict[str, Any]:
         "record_sent",
         table=body.spec,
         number=body.number,
-        frame=frame.hex(" "),
         reply=reply.hex(" "),
+        **_frame_for_audit(body.spec, req.body, payload),
     )
     return {"dry_run": False, "frame": frame.hex(" "), "reply": reply.hex(" ")}
+
+
+def _frame_for_audit(spec_name: str, body: bytes, payload: bytes) -> dict[str, str]:
+    """What the audit log keeps of a written frame.
+
+    For tables that hold codes, only the message header and a SHA-256 of the
+    payload: enough to prove which record was written and to match it with
+    a known copy, without putting PINs into the log or into HA SOC.
+    """
+    if spec_name not in SECRET_TABLES:
+        return {"frame": encode_frame(body).hex(" ")}
+    header = body[: len(body) - len(payload)]
+    return {"header": header.hex(" "), "payload_sha256": hashlib.sha256(payload).hexdigest()}
 
 
 class ReceiveRequest(BaseModel):
@@ -870,6 +1056,7 @@ def panel_receive_status() -> dict[str, Any]:
 async def panel_verify(body: RecordRef, request: Request) -> dict[str, Any]:
     """Compare the panel's stored CRC for a record with the CRC of the local copy."""
     _require_session(request)
+    _spec_number(body.spec, body.number)
     if state.session is None:
         raise HTTPException(409, "not connected")
     if body.spec not in WIRE:
@@ -912,8 +1099,12 @@ def panel_trace() -> list[dict[str, Any]]:
 
 @app.get("/api/explain/{spec_name}/{field_name}/{value}")
 def explain(spec_name: str, field_name: str, value: int) -> dict[str, int]:
-    spec = specs.SPECS_BY_NAME[spec_name]
-    return explain_flags(spec.field_by_name(field_name), value)
+    spec = _spec(spec_name)
+    try:
+        f = spec.field_by_name(field_name)
+    except KeyError as err:
+        raise HTTPException(404, "unknown field") from err
+    return explain_flags(f, value)
 
 
 @app.get("/api/audit/forwarding")
@@ -931,21 +1122,32 @@ def audit_forwarding(request: Request) -> dict[str, Any]:
 
 
 @app.get("/api/audit")
-def audit_tail(request: Request, limit: int = 200) -> dict[str, Any]:
+def audit_tail(
+    request: Request, limit: Annotated[int, Query(ge=1, le=1000)] = 200
+) -> dict[str, Any]:
     _require_session(request)
     path = state.access.audit.path
-    lines = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
+    lines: deque[str] = deque(maxlen=limit)
+    if path.is_file():
+        with path.open("r", encoding="utf-8") as fh:
+            lines.extend(line for line in fh if line.strip())
     intact, count = state.access.audit.verify()
     return {
         "intact": intact,
         "count": count,
-        "entries": [json.loads(line) for line in lines[-limit:]],
+        "entries": [json.loads(line) for line in lines],
     }
 
 
 @app.websocket("/ws/trace")
 async def ws_trace(ws: WebSocket) -> None:
+    if not _origin_allowed(ws):
+        await ws.close(code=4403)
+        return
     if settings.app_mode:
+        if not _from_ingress(ws):
+            await ws.close(code=4403)
+            return
         user_id = ws.headers.get("x-remote-user-id", "")
         if (
             not state.access.user_allowed(user_id)
@@ -982,8 +1184,13 @@ app.mount("/static", StaticFiles(directory=STATIC), name="static")
 def main() -> None:
     logging.basicConfig(level=logging.INFO)
     host = "0.0.0.0" if settings.app_mode else "127.0.0.1"
+    # No proxy-header rewriting in either mode: the ingress check needs the real
+    # TCP peer, never an address taken from X-Forwarded-For.
     uvicorn.run(
-        app, host=host, port=8099 if settings.app_mode else 8765, proxy_headers=settings.app_mode
+        app,
+        host=host,
+        port=APP_PORT if settings.app_mode else STANDALONE_PORT,
+        proxy_headers=False,
     )
 
 

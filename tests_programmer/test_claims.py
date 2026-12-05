@@ -77,7 +77,7 @@ def app_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
     core = RecordingCore()
     assert module.state.hass is not None
     module.state.hass.use_transport(httpx.MockTransport(core.handle))
-    with TestClient(module.app) as client:
+    with TestClient(module.app, client=(security.INGRESS_PROXY, 50000)) as client:
         yield module, client, core
 
 

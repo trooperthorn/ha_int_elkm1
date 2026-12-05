@@ -20,6 +20,9 @@ ETX = 0x03
 ACK = 0x06
 NAK = 0x15
 DEBUG_STREAM = 0xFF
+# Larger than any RP reply (the group CRC table is the longest at 116 bytes);
+# a body that grows past this is noise or a stuck stream, not a frame.
+MAX_BODY = 1024
 
 
 def crc16(data: bytes, crc: int = 0) -> int:
@@ -50,6 +53,7 @@ class Kind(Enum):
     ACK = "ack"
     NAK = "nak"
     CRC_ERROR = "crc_error"
+    OVERSIZE = "oversize"
     DEBUG = "debug"
 
 
@@ -86,6 +90,14 @@ class Decoder:
                 events.append(ev)
         return events
 
+    def _append(self, byte: int) -> Event | None:
+        if len(self._body) >= MAX_BODY:
+            self._body = bytearray()
+            self._state = _State.IDLE
+            return Event(Kind.OVERSIZE)
+        self._body.append(byte)
+        return None
+
     def _step(self, byte: int) -> Event | None:
         st = self._state
         if st is _State.IDLE:
@@ -108,14 +120,13 @@ class Decoder:
         if st is _State.BODY:
             if byte == DLE:
                 self._state = _State.DLE2
-            else:
-                self._body.append(byte)
-            return None
+                return None
+            return self._append(byte)
         if st is _State.DLE2:
             if byte == DLE:
-                self._body.append(DLE)
                 self._state = _State.BODY
-            elif byte == ETX:
+                return self._append(DLE)
+            if byte == ETX:
                 self._state = _State.CRC1
             elif byte == STX:
                 self._body = bytearray()
