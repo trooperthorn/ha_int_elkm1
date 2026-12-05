@@ -39,8 +39,20 @@ jobs:
         run: |
           set -euo pipefail
           CURRENT_VERSION="$(python3 scripts/build_release_artifacts.py --validate-only)"
-          LATEST_TAG="$(gh api "/repos/${GITHUB_REPOSITORY}/releases/latest" \
-            --jq .tag_name 2>/dev/null || true)"
+          # Only a 404 means "no published release"; any other failure (rate
+          # limit, outage, auth) stops the run rather than preparing a release
+          # from a wrong premise.
+          ERR="$(mktemp)"
+          if ! LATEST_TAG="$(gh api "/repos/${GITHUB_REPOSITORY}/releases/latest" \
+              --jq .tag_name 2>"$ERR")"; then
+            if grep -q 'HTTP 404' "$ERR"; then
+              LATEST_TAG=""
+            else
+              cat "$ERR" >&2
+              echo "::error::Could not read the latest release"
+              exit 1
+            fi
+          fi
 
           if [ -z "$LATEST_TAG" ]; then
             echo "No published release exists; preparing the initial automated release."
@@ -106,6 +118,9 @@ jobs:
           printf 'email=%s+%s[bot]@users.noreply.github.com\n' \
             "$APP_USER_ID" "$APP_SLUG" >> "$GITHUB_OUTPUT"
 
+      # Keeps the App token in .git/config on purpose: the next step pushes the
+      # release branch with it. The token is scoped to contents and pull
+      # requests and expires within the hour.
       - name: Re-check out main with release-automation credentials
         if: steps.decision.outputs.prepare == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
