@@ -10,7 +10,7 @@ through tests/test_transport.py's entry-owned supervisor tests).
 from __future__ import annotations
 
 import asyncio
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -261,3 +261,63 @@ async def test_write_stream_exits_once_writer_is_cleared_and_queue_is_empty():
 
     await asyncio.wait_for(stream_task, timeout=1.0)
     assert stream_task.done()
+
+
+@pytest.mark.parametrize("body", ["0Ddm1100000\r09zt0010000", "0Ddm110000\n0", "0Ddm11café00"])
+def test_send_rejects_frames_with_control_or_non_ascii_characters(body):
+    connection = _connected()
+    with pytest.raises(ValueError, match="non-printable"):
+        connection.send(MagicMock(message=body, response_command=None))
+    assert not connection._write_queue
+
+
+async def test_write_log_redacts_user_codes(caplog):
+    from custom_components.elkm1.helpers.elk.const import ArmLevel
+    from custom_components.elkm1.helpers.elk.message import al_encode
+
+    connection = _connected()
+    caplog.set_level("DEBUG", logger="custom_components.elkm1.helpers.elk.connection")
+    connection.send(al_encode(ArmLevel.ARMED_AWAY, 0, 123456))
+    task = asyncio.create_task(connection._write_stream())
+    for _ in range(5):
+        await asyncio.sleep(0)
+    connection.writer = None
+    connection._check_write_queue.set()
+    connection.response_received.set()
+    await asyncio.wait_for(task, 3)
+
+    assert "write_data" in caplog.text
+    assert "123456" not in caplog.text
+
+
+def test_disconnect_drops_unwritten_commands_and_pending_reply_state():
+    """A command queued before a disconnect must never be written after reconnect."""
+    connection = _connected()
+    connection.send(MagicMock(message="0Da1100123400", response_command="AS"))
+    connection.awaiting_response_command = "AS"
+    connection.response_received.set()
+
+    connection.disconnect()
+
+    assert not connection._write_queue
+    assert connection.awaiting_response_command is None
+    assert not connection.response_received.is_set()
+
+
+async def test_write_stream_drops_commands_that_waited_past_their_ttl():
+    connection = _connected()
+    with patch("custom_components.elkm1.helpers.elk.connection.time.monotonic", return_value=100.0):
+        connection.send(MagicMock(message="stale", response_command=None))
+        connection.send(MagicMock(message="chain", response_command=None), priority_send=True)
+    written: list[bytes] = []
+    connection.writer.write = written.append
+
+    with patch("custom_components.elkm1.helpers.elk.connection.time.monotonic", return_value=1000.0):
+        task = asyncio.create_task(connection._write_stream())
+        for _ in range(5):
+            await asyncio.sleep(0)
+        connection.writer = None
+        connection._check_write_queue.set()
+        await asyncio.wait_for(task, 3)
+
+    assert [w.decode()[:-4] for w in written] == ["chain"]

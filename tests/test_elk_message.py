@@ -960,3 +960,50 @@ def test_get_elk_command_extracts_the_two_character_code():
 
 def test_get_elk_command_returns_empty_for_too_short_a_line():
     assert message.get_elk_command("06v") == ""
+
+
+# --------------------------------------------------------------------------
+# Log redaction and frame safety (docs/decisions.md 2026-12-04)
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("frame", "secret"),
+    [
+        (message.al_encode(ArmLevel.ARMED_AWAY, 0, 123456).message, "123456"),
+        (message.al_encode(ArmLevel.DISARM, 2, 4321).message, "004321"),
+        (message.zb_encode(5, 0, 987654).message, "987654"),
+        (message.ua_encode(246810).message, "246810"),
+        ("17IC000102030405001010073", "000102030405"),
+        ("17IC000000000000001010073", "000000000000"),
+        ("19UA123456C01000000000000", "123456"),
+    ],
+)
+def test_redact_frame_masks_every_code_field(frame, secret):
+    redacted = message.redact_frame(frame)
+    assert secret not in redacted
+    assert len(redacted) == len(frame)
+    assert "******" in redacted
+
+
+@pytest.mark.parametrize("frame", ["06as0066", "0Bvn0000000", "1EAS100000004000000000000", "", "0D"])
+def test_redact_frame_leaves_code_free_frames_alone(frame):
+    assert message.redact_frame(frame) == frame
+
+
+def test_decode_errors_do_not_echo_the_frame():
+    frame = message.al_encode(ArmLevel.ARMED_AWAY, 0, 123456).message + "00"
+    with pytest.raises(ValueError) as err:
+        message.decode(frame)
+    assert "123456" not in str(err.value)
+
+
+@pytest.mark.parametrize("text", ["\r09zt00100", "line\nnext", "café", "tab\there"])
+def test_dm_encode_rejects_control_and_non_ascii_text(text):
+    with pytest.raises(ValueError, match="printable ASCII"):
+        message.dm_encode(0, 1, False, 0, text, "")
+
+
+def test_dm_encode_accepts_printable_ascii():
+    encoded = message.dm_encode(0, 1, False, 0, "Front door open", "~ok!")
+    assert message.is_printable_ascii(encoded.message)

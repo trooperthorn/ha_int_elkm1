@@ -22,6 +22,11 @@ TO_REDACT = {
     "host",
     "serial_port",
     "mac",
+    # device_id is "serial:<path>", and a by-id path embeds the adapter's
+    # serial number; user/source name who ran a programming session.
+    "device_id",
+    "user",
+    "source",
 }
 
 
@@ -67,7 +72,9 @@ async def async_get_config_entry_diagnostics(
             ),
         }
 
-    diagnostics["programming"] = async_get_tracker(hass).diagnostics()
+    diagnostics["programming"] = async_redact_data(
+        async_get_tracker(hass).diagnostics(), TO_REDACT
+    )
     if data is None:
         return diagnostics
 

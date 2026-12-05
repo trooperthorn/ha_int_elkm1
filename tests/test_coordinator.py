@@ -11,7 +11,11 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
+from homeassistant.exceptions import (
+    ConfigEntryAuthFailed,
+    HomeAssistantError,
+    ServiceValidationError,
+)
 from homeassistant.helpers.update_coordinator import UpdateFailed
 
 from custom_components.elkm1.const import (
@@ -1416,3 +1420,116 @@ async def test_handle_voice_message_translates_a_changeset_kwarg(hass):
     await hass.async_block_till_done()
 
     assert events == [{"source": "elk_m1", "raw_ids": [471], "message": "zone"}]
+
+
+def _disarmed_area_elk(coordinator):
+    area = MagicMock()
+    area.armed_status = ArmedStatus.DISARMED
+    coordinator._elk = MagicMock()
+    coordinator._elk.areas = [area]
+    coordinator._elk.zones = [MagicMock()]
+    coordinator.async_confirm_command = AsyncMock(side_effect=_confirm_immediately)
+    return area
+
+
+@pytest.mark.parametrize("code", [None, 0, ""])
+async def test_disarm_never_falls_back_to_the_stored_pin(hass, code):
+    """Missing code must not select the stored PIN for disarm, even opted in."""
+    coordinator = ElkDataUpdateCoordinator(
+        hass,
+        {CONF_CONNECTION_TYPE: CONNECTION_SERIAL, CONF_SERIAL_PORT: "COM3", CONF_PIN: "1234"},
+        allow_stored_pin_for_arm=True,
+    )
+    area = _disarmed_area_elk(coordinator)
+    area.armed_status = ArmedStatus.ARMED_AWAY
+
+    with pytest.raises(ServiceValidationError) as err:
+        await coordinator._execute_arm_cmd(ArmLevel.DISARM, 0, code)
+
+    assert err.value.translation_key in ("code_required", "invalid_pin")
+    area.disarm.assert_not_called()
+
+
+async def test_arm_without_code_is_refused_unless_opted_in(hass):
+    coordinator = _make_coordinator(hass)
+    area = _disarmed_area_elk(coordinator)
+
+    with pytest.raises(ServiceValidationError):
+        await coordinator._execute_arm_cmd(ArmLevel.ARMED_AWAY, 0, None)
+
+    area.arm.assert_not_called()
+
+
+async def test_arm_without_code_uses_stored_pin_when_opted_in(hass):
+    coordinator = ElkDataUpdateCoordinator(
+        hass,
+        {CONF_CONNECTION_TYPE: CONNECTION_SERIAL, CONF_SERIAL_PORT: "COM3", CONF_PIN: "1234"},
+        allow_stored_pin_for_arm=True,
+    )
+    area = _disarmed_area_elk(coordinator)
+
+    assert await coordinator._execute_arm_cmd(ArmLevel.ARMED_AWAY, 0, None) is True
+
+    area.arm.assert_called_once_with(ArmLevel.ARMED_AWAY, 1234)
+
+
+async def test_caller_code_wins_over_the_stored_pin(hass):
+    coordinator = _make_coordinator(hass)
+    area = _disarmed_area_elk(coordinator)
+
+    await coordinator._execute_arm_cmd(ArmLevel.ARMED_AWAY, 0, 5678)
+
+    area.arm.assert_called_once_with(ArmLevel.ARMED_AWAY, 5678)
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda c: c.bypass_zone(1),
+        lambda c: c.bypass_area(0),
+        lambda c: c.clear_bypass_area(0),
+    ],
+)
+async def test_bypass_never_falls_back_to_the_stored_pin(hass, call):
+    coordinator = ElkDataUpdateCoordinator(
+        hass,
+        {CONF_CONNECTION_TYPE: CONNECTION_SERIAL, CONF_SERIAL_PORT: "COM3", CONF_PIN: "1234"},
+        allow_stored_pin_for_arm=True,
+    )
+    area = _disarmed_area_elk(coordinator)
+
+    with pytest.raises(ServiceValidationError):
+        await call(coordinator)
+
+    area.bypass.assert_not_called()
+    area.clear_bypass.assert_not_called()
+    coordinator._elk.zones[0].bypass.assert_not_called()
+
+
+async def test_malformed_stored_pin_is_ignored_and_not_logged(hass, caplog):
+    coordinator = ElkDataUpdateCoordinator(
+        hass,
+        {CONF_CONNECTION_TYPE: CONNECTION_SERIAL, CONF_SERIAL_PORT: "COM3", CONF_PIN: "12x4"},
+        allow_stored_pin_for_arm=True,
+    )
+    area = _disarmed_area_elk(coordinator)
+
+    with pytest.raises(ServiceValidationError):
+        await coordinator._execute_arm_cmd(ArmLevel.ARMED_AWAY, 0, None)
+
+    area.arm.assert_not_called()
+    assert "12x4" not in caplog.text
+    assert "ignored until reconfigured" in caplog.text
+
+
+async def test_switching_between_armed_modes_asks_to_disarm_first(hass):
+    """The panel silently ignores arm-while-armed; report it instead of a timeout."""
+    coordinator = _make_coordinator(hass)
+    area = _disarmed_area_elk(coordinator)
+    area.armed_status = ArmedStatus.ARMED_AWAY
+
+    with pytest.raises(ServiceValidationError) as err:
+        await coordinator._execute_arm_cmd(ArmLevel.ARMED_STAY, 0, 1234)
+
+    assert err.value.translation_key == "disarm_first"
+    area.arm.assert_not_called()

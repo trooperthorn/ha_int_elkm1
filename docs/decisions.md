@@ -605,3 +605,68 @@ exact and track core's current constraint so local runs match the host.
 
 Rejected: bumping the exact pin to `1.10.0`, which would break again on the next core
 point release and would refuse to install on a host still on 2026.9.0.
+
+## 2026-12-04, codes are required; the stored PIN arms only, and only when opted in
+
+A security review found that a missing code, or a code of `0`, silently fell back to the
+PIN stored in the config entry for every disarm, arm, and bypass path
+(`coordinator._execute_arm_cmd`, `bypass_zone`, `bypass_area`, `clear_bypass_area`).
+Core's `alarm_disarm` never requires a code, so any user, dashboard card, or automation
+able to call it disarmed the panel without knowing the code. That contradicted the
+reasoning recorded 2026-09-05 for keeping zone bypass off a switch.
+
+Now `coordinator._resolve_code` returns the caller's code when one is given and refuses
+otherwise (`code_required`). The one exception is the new option
+`allow_stored_pin_for_arm` (default off): with it on, an arm request with no code uses
+the stored PIN. Disarm and bypass never fall back. Codes are validated as 4 to 6 ASCII
+digits before conversion (`util.parse_user_code`, the service schema, and the config
+flow), so `0`, signs, more than six digits, and Unicode digits never reach a frame. A
+stored PIN that fails that check is ignored with a warning that does not include it. The
+check for "already at this level" still runs first, so a no-op needs no code.
+
+Arming while the area is already armed in another mode now raises `disarm_first`. The
+panel ignores that command, which used to surface as a misleading "not confirmed"
+timeout.
+
+Rejected: removing the stored PIN entirely, which breaks unattended arming automations
+that have no way to hold a secret; keeping the fallback but rejecting only `0`, which
+leaves code-less disarm open.
+
+## 2026-12-04, panel frames are printable ASCII, and logs never carry user codes
+
+`display_message` text went into the `dm` frame unchecked. A CR in `line1` ended the
+frame early, and 16 characters is enough for a second, correctly checksummed command
+(a disarm or a zone trigger), which bypassed the entity permission and code checks.
+Non-ASCII characters also corrupted the length and checksum. `Connection.send` now
+rejects any frame outside 0x20 to 0x7E, `dm_encode` rejects such text, the service and
+device-action schemas reject it up front, and frames are written as ASCII.
+
+Outbound `a`/`zb`/`ua` frames carry the user code, and inbound `IC` echoes the digits of
+an invalid attempt (often a near miss of a real code). They were logged, two of them at
+ERROR level whenever a checksum failed. `message.redact_frame` masks those fields at
+every log site, decode errors no longer embed the frame, and the bad-checksum hex dump
+moved to debug and is redacted.
+
+## 2026-12-04, queued commands do not outlive a disconnect or their caller
+
+Unwritten commands stayed queued across a disconnect and were written after the
+reconnect, so a disarm the user had been told did not confirm could still reach the
+panel later. `Connection.reset_queue` now runs on every transport close, and a
+non-priority command not written within `QUEUED_WRITE_TTL` (6 s, the coordinator's
+`COMMAND_RESPONSE_TIMEOUT`) is dropped. Priority entries (the panel-driven `sd`/`cv`/`tr`
+request chains) are written next, so they never age out and a name sync is never cut
+short. A user command can still wait behind a name sync; it now fails honestly instead
+of running late.
+
+Also from the same review: the reconnect loop backs off on any exception instead of
+ending for good; a cancelled baud probe closes the port; the programming tracker loads
+in `async_setup`, so an early `RP` status can no longer overwrite stored history; a
+detected baud written to `entry.data` no longer reloads the integration (only option
+changes do); `set_time` and the programming-session services are admin-only (the Elk
+Programmer app calls them with the Supervisor's admin token, so `user` stays
+caller-supplied but is length-bounded); domain services search only loaded entries and
+route a prefix-less call to the only panel; device actions resolve their panel from
+`device_id`; diagnostics redact `device_id` and the programming session's user and
+source. Entity services are not wrapped in `verify_domain_control`: core already checks
+control permission on each target entity.
+

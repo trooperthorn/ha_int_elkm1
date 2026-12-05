@@ -7,8 +7,11 @@ from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock
 
+import probatio
 import pytest
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.exceptions import HomeAssistantError, Unauthorized
+from pytest_homeassistant.common import MockConfigEntry, MockUser
 
 from custom_components.elkm1.const import DOMAIN
 from custom_components.elkm1.models import AreaData, ElkPanelData, ElkRuntimeData
@@ -33,9 +36,12 @@ async def registered_coordinator(hass, mock_serial_entry):
         config=dict(mock_serial_entry.data),
         coordinator=coordinator,
     )
+    mock_serial_entry.mock_state(hass, ConfigEntryState.LOADED)
 
     await async_setup_services(hass)
-    return coordinator
+    yield coordinator
+    # No platforms were forwarded; drop the mocked state so teardown does not unload.
+    mock_serial_entry.mock_state(hass, ConfigEntryState.NOT_LOADED)
 
 
 async def test_speak_word_routes_to_coordinator(hass, registered_coordinator):
@@ -111,3 +117,73 @@ async def test_entity_services_register_without_platform_setup(hass) -> None:
         "switch_output_turn_on_for",
     ):
         assert hass.services.has_service(DOMAIN, name), name
+
+
+async def test_unloaded_entry_is_skipped_not_an_attribute_error(hass, registered_coordinator):
+    """An entry that is not loaded has no runtime_data; lookups must skip it."""
+    MockConfigEntry(domain=DOMAIN, data={"prefix": "other"}).add_to_hass(hass)
+
+    await hass.services.async_call(DOMAIN, "speak_word", {"number": 3}, blocking=True)
+
+    registered_coordinator.speak_word.assert_called_once_with(3)
+
+
+async def test_missing_prefix_routes_to_the_only_loaded_panel(hass, mock_serial_entry):
+    """The config flow stores prefix "elkm1"; a call with no prefix still works."""
+    mock_serial_entry.add_to_hass(hass)
+    coordinator = MagicMock(speak_word=AsyncMock())
+    mock_serial_entry.runtime_data = ElkRuntimeData(
+        prefix="elkm1", mac=None, auto_configure=False, config={}, coordinator=coordinator
+    )
+    mock_serial_entry.mock_state(hass, ConfigEntryState.LOADED)
+    await async_setup_services(hass)
+
+    await hass.services.async_call(DOMAIN, "speak_word", {"number": 7}, blocking=True)
+
+    coordinator.speak_word.assert_called_once_with(7)
+    mock_serial_entry.mock_state(hass, ConfigEntryState.NOT_LOADED)
+
+
+@pytest.mark.parametrize("text", ["\r09zt00100", "a\nb", "caf\u00e9"])
+async def test_display_message_rejects_control_and_non_ascii_text(
+    hass, registered_coordinator, text
+):
+    with pytest.raises(probatio.Invalid):
+        await hass.services.async_call(
+            DOMAIN, "display_message", {"line1": text}, blocking=True
+        )
+    registered_coordinator.display_message.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("service", "data"),
+    [
+        ("set_time", {}),
+        ("programming_session_start", {"source": "elk_programmer"}),
+        ("programming_session_end", {"source": "elk_programmer"}),
+    ],
+)
+async def test_admin_only_services_reject_non_admin_users(
+    hass, registered_coordinator, hass_read_only_user: MockUser, service, data
+):
+    from homeassistant.core import Context
+
+    with pytest.raises(Unauthorized):
+        await hass.services.async_call(
+            DOMAIN,
+            service,
+            data,
+            blocking=True,
+            context=Context(user_id=hass_read_only_user.id),
+        )
+    registered_coordinator.set_panel_time.assert_not_called()
+
+
+async def test_programming_session_fields_are_bounded(hass, registered_coordinator):
+    with pytest.raises(probatio.Invalid):
+        await hass.services.async_call(
+            DOMAIN,
+            "programming_session_start",
+            {"source": "x" * 65},
+            blocking=True,
+        )
