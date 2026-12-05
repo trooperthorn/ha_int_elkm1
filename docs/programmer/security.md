@@ -4,7 +4,7 @@
 
 | Boundary | Who is on each side | Control |
 | --- | --- | --- |
-| Browser to service | the operator's browser and this process on the same machine | the service binds to 127.0.0.1 only; there is no authentication, so anything that can reach localhost can operate the open account and any open panel session. Enforced by the bind address. |
+| Browser to service | the operator's browser and this process on the same machine | the service binds to 127.0.0.1 only; there is no authentication, so anything that can reach localhost can operate the open account and any open panel session. Enforced by the bind address. Requests whose `Host` is not `127.0.0.1` or `localhost` are refused (DNS rebinding), and the trace WebSocket refuses a browser `Origin` from another site (WebSocket hijacking). In app mode see app.md for the ingress controls. |
 | Service to panel | this process and the Elk-M1 over TCP or RS-232 | the panel authenticates the session with the RP access code; the non-secure network port carries it in clear. Enforced by the panel. |
 | Service to ElkRP database | this process and a Jet file | read only connection; the file's password is a shared secret embedded in ElkRP and offers no real protection. Advisory. |
 | Account files | this process and the file system | plain JSON; user codes are stored as the panel stores them. Protect the directory with file system permissions. Advisory. |
@@ -16,11 +16,20 @@
   or the log.
 - The database password is accepted per import request and discarded.
 - The trace records every frame in both directions. The login frame carries
-  the RP access code digits, so the trace of a session that logged in
-  contains the code. The trace lives in memory for the session and in the
-  GUI's trace pane; it is not written to disk by the service.
+  the RP access code digits; the session's in-memory trace holds them, but
+  the trace pane, the trace WebSocket, and the trace API show the login
+  frame with every byte after the header replaced by `?`, so the code is
+  masked wherever the trace leaves the process. The trace is bounded (the
+  newest 5000 frames) and is not written to disk by the service.
+- The ElkRP database path and password are passed to the ODBC driver as
+  braced values, so a `;` or `}` in either cannot add attributes to the
+  connection string.
 - User PINs are panel programming and appear in the user code records, the
-  account file, and the wire frames, exactly as in ElkRP.
+  account file, and the wire frames, exactly as in ElkRP. They are not
+  written to the audit log: a write to the `user` or `global` table is
+  recorded as its header and a SHA-256 of the payload. Account files are
+  saved through a temporary file and renamed, so a crash never leaves a
+  truncated account.
 
 ## ElkRP's own database protection, and what it is worth
 
@@ -93,7 +102,10 @@ TLS from GitHub, which is the same trust the git path had.
 ## Writes
 
 Every write is shown as the exact frame before it is sent and requires a
-confirmation. The service refuses to send any table whose wire mapping has
+confirmation. A write is refused unless the record was read from the panel
+in this session and the panel's CRC for it still equals the CRC of that
+copy, so a write never overwrites a change made at a keypad or by another
+programmer since the read. The service refuses to send any table whose wire mapping has
 not been traced to the source. The anti-takeover flag is deliberately not
 writable from this application: once set it cannot be cleared even by a
 factory default, and the only reason to set it is to lock out other

@@ -4,13 +4,17 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
+
 from elk_programmer.model import specs
 from elk_programmer.model.account import Account
 from elk_programmer.model.records import encode_record
 from elk_programmer.protocol import messages as m
-from elk_programmer.protocol.framing import Decoder, Kind, encode_frame
-from elk_programmer.protocol.session import Session
-from elk_programmer.protocol.sync import receive_all, send_record
+from elk_programmer.protocol.framing import Decoder, Kind, crc16, encode_frame
+from elk_programmer.protocol.session import Session, WriteRefused
+from elk_programmer.protocol.sync import read_record, receive_all, send_record
+
+from .fake_panel import CrcPanel
 
 
 class ScriptedPanel:
@@ -82,11 +86,47 @@ async def test_receive_all_merges_and_reports() -> None:
 
 
 async def test_send_record_writes_encoded_bytes() -> None:
-    panel = ScriptedPanel({})
+    panel = CrcPanel({(m.Record.AREA, 0, 1): bytes(specs.AREA.size)})
     session = Session(panel)
     acct = Account.blank()
+    await read_record(session, "area", 1)
     acct.record("area", 1)["PName"] = "House"
     reply = await send_record(session, acct, "area", 1)
     assert reply[:4] == bytes.fromhex("83000001")
     assert panel.writes[0][4:] == encode_record(specs.AREA, acct.record("area", 1))
     assert m.Record.AREA | 0x80 == 0x83
+
+
+async def test_send_refused_until_the_record_was_read_in_this_session() -> None:
+    """P-M10: a write needs a copy received in this session to compare against."""
+    panel = CrcPanel({(m.Record.AREA, 0, 1): bytes(specs.AREA.size)})
+    session = Session(panel)
+    with pytest.raises(WriteRefused, match="not been read"):
+        await send_record(session, Account.blank(), "area", 1)
+    assert panel.writes == [] and panel.crc_queries == 0
+
+
+async def test_send_refused_when_the_panel_copy_changed_since_receive() -> None:
+    """P-M10: the panel's CRC must equal the CRC of the copy received in this session."""
+    area = bytes(specs.AREA.size)
+    panel = CrcPanel({(m.Record.AREA, 0, 1): area})
+    session = Session(panel)
+    acct = Account.blank()
+    await receive_all(session, acct, tables=("area",), limits={"area": 1})
+    assert session.received_crcs[("area", 1)] == crc16(area)
+    # Someone changes the record at a keypad after the receive.
+    panel.crc_override[(m.Record.AREA, 1)] = crc16(area) ^ 0xFFFF
+    with pytest.raises(WriteRefused, match="changed on the panel"):
+        await send_record(session, acct, "area", 1)
+    assert panel.writes == []
+    # Read again, and the write goes; the written copy becomes the new reference.
+    del panel.crc_override[(m.Record.AREA, 1)]
+    await read_record(session, "area", 1)
+    acct.record("area", 1)["PName"] = "House"
+    await send_record(session, acct, "area", 1)
+    payload = encode_record(specs.AREA, acct.record("area", 1))
+    assert panel.writes[-1][4:] == payload
+    assert session.received_crcs[("area", 1)] == crc16(payload)
+    # A second write right away passes, because the panel now holds what was sent.
+    await send_record(session, acct, "area", 1)
+    assert len(panel.writes) == 2

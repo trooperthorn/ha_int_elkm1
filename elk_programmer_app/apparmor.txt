@@ -3,14 +3,29 @@
 profile elk_programmer flags=(attach_disconnected,mediate_deleted) {
   #include <abstractions/base>
 
-  # Capabilities the container start needs; the service itself needs none.
-  file,
+  # No blanket `file,` rule: every path the container touches is listed below,
+  # and anything else is refused. The profile grants no capabilities (s6-overlay
+  # and the service run without any), and denies them explicitly so a future
+  # change cannot add one silently.
+  deny capability,
   signal (send) set=(kill,term,int,hup,cont),
+
+  # The image's read-only system: configuration, libraries, shared data.
+  / r,
+  /etc/** r,
+  /usr/** r,
+  /lib/** rm,
+  /usr/lib/** rm,
+  /proc/** r,
+  /dev/null rw,
+  /dev/urandom r,
 
   # s6-overlay
   /init ix,
   /bin/** ix,
+  /sbin/** ix,
   /usr/bin/** ix,
+  /usr/sbin/** ix,
   /run/{s6,s6-rc*,service}/** ix,
   /package/** ix,
   /command/** ix,
@@ -20,16 +35,16 @@ profile elk_programmer flags=(attach_disconnected,mediate_deleted) {
   /run/{,**} rwk,
   /dev/tty rw,
 
-  # bashio
+  # bashio and the start script
   /usr/lib/bashio/** ix,
-  /tmp/** rwk,
+  /run.sh rix,
+  /tmp/{,**} rwk,
 
   # Options and persistent data: the account files, passphrase hash, audit log.
-  /data/** rw,
+  /data/{,**} rw,
 
-  # The service and its virtual environment.
-  /opt/elk/** rix,
-  /usr/lib/python3*/** r,
+  # The service and its virtual environment (read and map only, never written).
+  /opt/elk/** rmix,
 
   # The panel's RS-232 port, mapped in by uart: true.
   /dev/ttyUSB* rw,

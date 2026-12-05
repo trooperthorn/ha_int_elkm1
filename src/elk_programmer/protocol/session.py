@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -25,6 +26,30 @@ from .framing import Decoder, Event, Kind, encode_frame
 _LOGGER = logging.getLogger(__name__)
 
 KEEPALIVE_INTERVAL = 15.0
+KEEPALIVE_TICK = 1.0
+CONNECT_TIMEOUT = 10.0
+# Frames kept for the trace view; a full receive is a few thousand frames.
+TRACE_MAX = 5000
+
+
+class SessionError(Exception):
+    pass
+
+
+class Timeout(SessionError):
+    pass
+
+
+class Disconnected(SessionError):
+    pass
+
+
+class WrongReply(SessionError):
+    pass
+
+
+class WriteRefused(SessionError):
+    """A write was not sent because a safety check failed first."""
 
 
 class Transport(Protocol):
@@ -44,7 +69,9 @@ class TcpTransport:
 
     @classmethod
     async def connect(cls, host: str, port: int, ssl: object | None = None) -> TcpTransport:
-        reader, writer = await asyncio.open_connection(host, port, ssl=ssl)
+        reader, writer = await asyncio.wait_for(
+            asyncio.open_connection(host, port, ssl=ssl), CONNECT_TIMEOUT
+        )
         return cls(reader, writer)
 
     async def write(self, data: bytes) -> None:
@@ -52,10 +79,15 @@ class TcpTransport:
         await self._writer.drain()
 
     async def read(self, timeout: float) -> bytes:
+        """Return what arrived within ``timeout`` (``b""`` if nothing); raise at EOF."""
         try:
-            return await asyncio.wait_for(self._reader.read(4096), timeout)
+            data = await asyncio.wait_for(self._reader.read(4096), timeout)
         except TimeoutError:
             return b""
+        if not data:
+            # EOF: read() would return b"" at once forever and the reply loop would spin.
+            raise Disconnected("the connection to the panel closed")
+        return data
 
     async def close(self) -> None:
         self._writer.close()
@@ -70,24 +102,10 @@ class SerialTransport(TcpTransport):
     async def open(cls, port: str, baud: int) -> SerialTransport:
         import serialx
 
-        reader, writer = await serialx.open_serial_connection(url=port, baudrate=baud)
+        reader, writer = await asyncio.wait_for(
+            serialx.open_serial_connection(url=port, baudrate=baud), CONNECT_TIMEOUT
+        )
         return cls(reader, writer)
-
-
-class SessionError(Exception):
-    pass
-
-
-class Timeout(SessionError):
-    pass
-
-
-class Disconnected(SessionError):
-    pass
-
-
-class WrongReply(SessionError):
-    pass
 
 
 @dataclass(frozen=True)
@@ -101,9 +119,14 @@ class TraceEntry:
 @dataclass
 class Session:
     transport: Transport
-    trace: list[TraceEntry] = field(default_factory=list)
+    trace: deque[TraceEntry] = field(default_factory=lambda: deque(maxlen=TRACE_MAX))
     on_trace: Callable[[TraceEntry], None] | None = None
+    # Called once when the keepalive finds the panel gone, so the owner can drop the session.
+    on_lost: Callable[[Session], None] | None = None
     login_reply: m.LoginReply | None = None
+    # CRC of each record as last read from (or written to) the panel in this
+    # session, keyed by table name and record number; writes check against it.
+    received_crcs: dict[tuple[str, int], int] = field(default_factory=dict)
     _decoder: Decoder = field(default_factory=Decoder)
     _lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     _keepalive: asyncio.Task[None] | None = None
@@ -152,12 +175,16 @@ class Session:
                     continue
                 if ev.kind is Kind.CRC_ERROR:
                     raise WrongReply("reply failed CRC")
+                if ev.kind is Kind.OVERSIZE:
+                    raise WrongReply("reply longer than any RP frame")
                 if ev.kind is Kind.NAK:
                     raise WrongReply("panel sent NAK")
                 if ev.kind is Kind.ACK:
                     if request.expect == m.ACK_RESULT:
                         return b""
                     continue
+                if not ev.body:
+                    raise WrongReply("empty frame")
                 if m.is_panel_disconnect(ev.body):
                     raise Disconnected("panel closed the session")
                 if ev.body[0] == request.expect:
@@ -176,13 +203,17 @@ class Session:
     async def _keepalive_loop(self) -> None:
         loop = asyncio.get_running_loop()
         while True:
-            await asyncio.sleep(1.0)
+            await asyncio.sleep(KEEPALIVE_TICK)
             if loop.time() - self._last_activity < KEEPALIVE_INTERVAL:
                 continue
             try:
                 await self.send_receive(m.keepalive())
-            except SessionError as err:
+            except (SessionError, OSError) as err:
                 _LOGGER.warning("keepalive failed: %s", err)
+                with contextlib.suppress(Exception):
+                    await self.transport.close()
+                if self.on_lost is not None:
+                    self.on_lost(self)
                 return
 
     async def read_record(self, record: m.Record, item: int, size: int, sub: int = 0) -> bytes:
@@ -204,6 +235,8 @@ class Session:
     async def close(self) -> None:
         if self._keepalive:
             self._keepalive.cancel()
-        with contextlib.suppress(SessionError):
-            await self.send_receive(m.disconnect())
-        await self.transport.close()
+        try:
+            with contextlib.suppress(SessionError, OSError):
+                await self.send_receive(m.disconnect())
+        finally:
+            await self.transport.close()

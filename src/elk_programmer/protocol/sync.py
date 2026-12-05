@@ -16,8 +16,9 @@ from ..model import specs
 from ..model.account import Account
 from ..model.records import decode_record, encode_record
 from . import messages as m
+from .framing import crc16
 from .panel import WIRE
-from .session import Session, SessionError, Timeout, WrongReply
+from .session import Session, SessionError, Timeout, WriteRefused, WrongReply
 
 Progress = Callable[[str, int, int, str], None]
 
@@ -81,6 +82,7 @@ async def receive_all(
             except SessionError as err:
                 report.errors.append(f"{spec.label} {number}: {err}; receive stopped")
                 return report
+            session.received_crcs[(name, number)] = crc16(raw)
             decoded = decode_record(spec, raw)
             local = account.tables.setdefault(name, {}).get(number)
             if local is None or encode_record(spec, local) != raw:
@@ -95,22 +97,48 @@ async def receive_all(
     return report
 
 
+async def read_record(session: Session, name: str, number: int) -> bytes:
+    """Read one record's raw bytes and remember its CRC for a later write."""
+    wire = WIRE[name]
+    raw = await session.read_record(wire.record, wire.item(number), wire.size, wire.sub)
+    session.received_crcs[(name, number)] = crc16(raw)
+    return raw
+
+
 async def send_record(session: Session, account: Account, name: str, number: int) -> bytes:
-    """Write one record and return the raw reply body."""
+    """Write one record and return the raw reply body.
+
+    The write is refused unless this session has read the record from the
+    panel and the panel's own CRC for it still equals the CRC of that copy:
+    a write never overwrites a panel record that changed (from a keypad, or
+    another programmer) since it was last seen here.
+    """
     spec = specs.SPECS_BY_NAME[name]
     wire = WIRE[name]
+    expected = session.received_crcs.get((name, number))
+    if expected is None:
+        raise WriteRefused(
+            f"{spec.label} {number} has not been read from the panel in this session; "
+            "receive or read it first"
+        )
+    panel_crc = await session.record_crc(wire.record, wire.item(number))
+    if panel_crc != expected:
+        raise WriteRefused(
+            f"{spec.label} {number} changed on the panel since it was read "
+            f"(panel CRC {panel_crc:04X}, read {expected:04X}); read it again first"
+        )
     payload = encode_record(spec, account.record(name, number))
-    return await session.send_receive(
+    reply = await session.send_receive(
         m.write_record(wire.record, wire.item(number), payload, wire.sub)
     )
+    session.received_crcs[(name, number)] = crc16(payload)
+    return reply
 
 
 async def verify_record(
     session: Session, account: Account, name: str, number: int
 ) -> tuple[int, int]:
     """Return (panel CRC, local CRC) for one record using the panel's 0x7E command."""
-    from .framing import crc16
-
     spec = specs.SPECS_BY_NAME[name]
     wire = WIRE[name]
     panel_crc = await session.record_crc(wire.record, wire.item(number))
