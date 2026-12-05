@@ -9,7 +9,11 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, ClassVar, cast
 
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
+from homeassistant.exceptions import (
+    ConfigEntryAuthFailed,
+    HomeAssistantError,
+    ServiceValidationError,
+)
 from homeassistant.helpers.update_coordinator import (
     DataUpdateCoordinator,
     UpdateFailed,
@@ -51,6 +55,7 @@ from .protocol import (
     numeric_value,
     protocol_value,
 )
+from .util import is_valid_user_code, parse_user_code
 from .vocabulary import translate_elk_voice
 
 _LOGGER = logging.getLogger(__name__)
@@ -75,6 +80,7 @@ class ElkDataUpdateCoordinator(DataUpdateCoordinator[ElkPanelData]):
         config_entry_data: dict[str, Any],
         on_baud_detected: Callable[[int], None] | None = None,
         poll_interval: int = COORDINATOR_UPDATE_INTERVAL,
+        allow_stored_pin_for_arm: bool = False,
     ) -> None:
         """Initialize the coordinator."""
         super().__init__(
@@ -88,7 +94,14 @@ class ElkDataUpdateCoordinator(DataUpdateCoordinator[ElkPanelData]):
         self._elk: Elk | None = None
         self._connection_manager: ElkConnectionManager | None = None
         self._connection_type: str = config_entry_data[CONF_CONNECTION_TYPE]
-        self._pin: str = str(config_entry_data.get(CONF_PIN, ""))
+        stored_pin = str(config_entry_data.get(CONF_PIN, "") or "")
+        if stored_pin and not is_valid_user_code(stored_pin):
+            _LOGGER.warning(
+                "Stored Elk-M1 PIN is not 4 to 6 digits; it is ignored until reconfigured"
+            )
+            stored_pin = ""
+        self._pin: str = stored_pin
+        self._allow_stored_pin_for_arm = allow_stored_pin_for_arm
         self._on_baud_detected = on_baud_detected
         self._url = self._build_connection_url()
         self._raw_trouble_status = ""
@@ -718,47 +731,47 @@ class ElkDataUpdateCoordinator(DataUpdateCoordinator[ElkPanelData]):
         _LOGGER.debug("Confirmed %s", description)
         return True
 
-    async def async_alarm_disarm(self, area_index: int, code: int = 0) -> bool:
+    async def async_alarm_disarm(self, area_index: int, code: int | None = None) -> bool:
         """Send disarm command for specific area."""
         return await self._execute_arm_cmd(ArmLevel.DISARM, area_index, code)
 
-    async def async_alarm_arm_away(self, area_index: int, code: int = 0) -> bool:
+    async def async_alarm_arm_away(self, area_index: int, code: int | None = None) -> bool:
         """Send arm away command for specific area."""
         return await self._execute_arm_cmd(ArmLevel.ARMED_AWAY, area_index, code)
 
-    async def async_alarm_arm_home(self, area_index: int, code: int = 0) -> bool:
+    async def async_alarm_arm_home(self, area_index: int, code: int | None = None) -> bool:
         """Send arm stay command for specific area."""
         return await self._execute_arm_cmd(ArmLevel.ARMED_STAY, area_index, code)
 
-    async def async_alarm_arm_night(self, area_index: int, code: int = 0) -> bool:
+    async def async_alarm_arm_night(self, area_index: int, code: int | None = None) -> bool:
         """Send arm night command for specific area."""
         return await self._execute_arm_cmd(ArmLevel.ARMED_NIGHT, area_index, code)
 
-    async def async_alarm_arm_vacation(self, area_index: int, code: int = 0) -> bool:
+    async def async_alarm_arm_vacation(self, area_index: int, code: int | None = None) -> bool:
         """Send arm vacation command for specific area."""
         return await self._execute_arm_cmd(ArmLevel.ARMED_VACATION, area_index, code)
 
-    async def async_alarm_arm_home_instant(self, area_index: int, code: int = 0) -> bool:
+    async def async_alarm_arm_home_instant(self, area_index: int, code: int | None = None) -> bool:
         """Send arm stay-instant command for specific area (no entry delay)."""
         return await self._execute_arm_cmd(ArmLevel.ARMED_STAY_INSTANT, area_index, code)
 
-    async def async_alarm_arm_night_instant(self, area_index: int, code: int = 0) -> bool:
+    async def async_alarm_arm_night_instant(self, area_index: int, code: int | None = None) -> bool:
         """Send arm night-instant command for specific area (no entry delay)."""
         return await self._execute_arm_cmd(ArmLevel.ARMED_NIGHT_INSTANT, area_index, code)
 
-    async def async_alarm_arm_custom_bypass(self, area_index: int, code: int = 0) -> bool:
+    async def async_alarm_arm_custom_bypass(self, area_index: int, code: int | None = None) -> bool:
         """Send arm-away command for specific area (custom bypass = arm-away)."""
         return await self._execute_arm_cmd(ArmLevel.ARMED_AWAY, area_index, code)
 
-    async def async_alarm_force_arm_away(self, area_index: int, code: int = 0) -> bool:
+    async def async_alarm_force_arm_away(self, area_index: int, code: int | None = None) -> bool:
         """Force arm-away, overriding a violated zone (a9, M1 5.3.0+)."""
         return await self._execute_arm_cmd(ArmLevel.FORCE_ARM_TO_AWAY_MODE, area_index, code)
 
-    async def async_alarm_force_arm_stay(self, area_index: int, code: int = 0) -> bool:
+    async def async_alarm_force_arm_stay(self, area_index: int, code: int | None = None) -> bool:
         """Force arm-stay, overriding a violated zone (a:, M1 5.3.0+)."""
         return await self._execute_arm_cmd(ArmLevel.FORCE_ARM_TO_STAY_MODE, area_index, code)
 
-    async def async_alarm_trigger(self, area_index: int, code: int = 0) -> bool:
+    async def async_alarm_trigger(self, area_index: int, code: int | None = None) -> bool:
         """Reject panic control, which the third-party protocol does not provide."""
         raise HomeAssistantError(
             translation_domain=DOMAIN, translation_key="panic_not_supported"
@@ -786,13 +799,28 @@ class ElkDataUpdateCoordinator(DataUpdateCoordinator[ElkPanelData]):
             self._get_enum_value(area.arm_up_state),
         )
 
-    async def _execute_arm_cmd(self, level: ArmLevel, area_index: int, code: int = 0) -> bool:
+    def _resolve_code(self, code: int | str | None, *, arming: bool) -> int:
+        """Return the code to send, or raise when the caller supplied none.
+
+        The stored PIN stands in only for an arm request, and only when the
+        user turned on the opt-in option. Disarm and bypass always need the
+        caller's own code. See docs/decisions.md 2026-12-04.
+        """
+        parsed = parse_user_code(code)
+        if parsed is not None:
+            return parsed
+        if arming and self._allow_stored_pin_for_arm and self._pin:
+            return int(self._pin)
+        raise ServiceValidationError(translation_domain=DOMAIN, translation_key="code_required")
+
+    async def _execute_arm_cmd(
+        self, level: ArmLevel, area_index: int, code: int | None = None
+    ) -> bool:
         """Arm/disarm an area using helpers/elk's own checksummed Area helpers."""
         if not self._elk:
             raise HomeAssistantError(
                 translation_domain=DOMAIN, translation_key="panel_unavailable"
             )
-        active_pin = code if code > 0 else int(self._pin or 0)
         area = cast(Any, self._elk.areas[area_index])
         expected = self._FORCE_ARM_CONFIRMS_AS.get(level, level.value)
 
@@ -802,6 +830,16 @@ class ElkDataUpdateCoordinator(DataUpdateCoordinator[ElkPanelData]):
                 "area %d already at %s - no command sent", area_index + 1, level.name
             )
             return True
+        if level != ArmLevel.DISARM and protocol_value(area.armed_status) not in (
+            None,
+            ArmedStatus.DISARMED.value,
+        ):
+            # The panel ignores an arm command while the area is armed in
+            # another mode; say so instead of timing out as "not confirmed".
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="disarm_first"
+            )
+        active_pin = self._resolve_code(code, arming=level != ArmLevel.DISARM)
 
         def _matches(payload: dict[str, Any]) -> bool:
             statuses = payload.get("armed_statuses", [])
@@ -823,13 +861,13 @@ class ElkDataUpdateCoordinator(DataUpdateCoordinator[ElkPanelData]):
         self._log_area_snapshot(area_index, area, f"after {level.name} confirmed")
         return result
 
-    async def bypass_zone(self, zone_number: int, pin_code: str | None = None) -> bool:
+    async def bypass_zone(self, zone_number: int, pin_code: int | str | None = None) -> bool:
         """Bypass a zone (1-indexed, matching the panel's own numbering)."""
         if not self._elk:
             raise HomeAssistantError(
                 translation_domain=DOMAIN, translation_key="panel_unavailable"
             )
-        active_pin = int(pin_code) if pin_code else int(self._pin or 0)
+        active_pin = self._resolve_code(pin_code, arming=False)
         zone_index = zone_number - 1
         zone = cast(Any, self._elk.zones[zone_index])
         expected_bypassed = self._get_enum_value(zone.logical_status) != 3
@@ -856,7 +894,7 @@ class ElkDataUpdateCoordinator(DataUpdateCoordinator[ElkPanelData]):
         )
         return result
 
-    async def unbypass_zone(self, zone_number: int, pin_code: str | None = None) -> bool:
+    async def unbypass_zone(self, zone_number: int, pin_code: int | str | None = None) -> bool:
         """Clear a zone's bypass by re-sending the toggle-only `zb` command."""
         return await self.bypass_zone(zone_number, pin_code)
 
@@ -871,7 +909,7 @@ class ElkDataUpdateCoordinator(DataUpdateCoordinator[ElkPanelData]):
             zone.trigger, f"zone {zone_number} trigger (unconfirmed)"
         )
 
-    async def bypass_area(self, area_index: int, pin_code: str | None = None) -> bool:
+    async def bypass_area(self, area_index: int, pin_code: int | str | None = None) -> bool:
         """Bypass all violated burglar zones in an area with ``zb999``.
 
         A confirmed ``True`` only means the panel processed the ``zb999``
@@ -885,7 +923,7 @@ class ElkDataUpdateCoordinator(DataUpdateCoordinator[ElkPanelData]):
             raise HomeAssistantError(
                 translation_domain=DOMAIN, translation_key="panel_unavailable"
             )
-        active_pin = int(pin_code) if pin_code else int(self._pin or 0)
+        active_pin = self._resolve_code(pin_code, arming=False)
         area = cast(Any, self._elk.areas[area_index])
         violated_zones = [
             zone
@@ -908,13 +946,13 @@ class ElkDataUpdateCoordinator(DataUpdateCoordinator[ElkPanelData]):
             )
         return result
 
-    async def clear_bypass_area(self, area_index: int, pin_code: str | None = None) -> bool:
+    async def clear_bypass_area(self, area_index: int, pin_code: int | str | None = None) -> bool:
         """Clear all burglar-zone bypasses in an area with ``zb000``."""
         if not self._elk:
             raise HomeAssistantError(
                 translation_domain=DOMAIN, translation_key="panel_unavailable"
             )
-        active_pin = int(pin_code) if pin_code else int(self._pin or 0)
+        active_pin = self._resolve_code(pin_code, arming=False)
         area = cast(Any, self._elk.areas[area_index])
         return await self.async_confirm_command(
             lambda: area.clear_bypass(active_pin),

@@ -2,6 +2,30 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Security
+
+- A missing code no longer falls back to the stored PIN. Disarm and bypass always need
+  the caller's code; arming can use the stored PIN only with the new opt-in option.
+- Codes and the stored PIN must be 4 to 6 digits.
+- Keypad message text is limited to printable ASCII, closing a CR/LF injection of a
+  second panel command; every outbound frame is checked the same way.
+- User codes are masked in all frame logging.
+- `set_time` and the programming-session services are admin-only.
+
+### Fixes
+
+- Queued commands are dropped on disconnect and after 6 s, so a timed-out command is
+  never sent late.
+- The reconnect loop survives unexpected errors; a cancelled baud probe closes the port.
+- Programming history loads before any panel status can overwrite it.
+- A detected baud change no longer reloads the integration.
+- Services skip unloaded entries and route a prefix-less call to the only panel; device
+  actions target their own panel.
+- Arming an area already armed in another mode reports "disarm first".
+- Diagnostics redact the adapter path and programming-session identity.
+
 ## [2026.09.02.1]
 
 Safety hardening against the manufacturer-published ELK-M1 RS-232 ASCII Protocol v1.90.

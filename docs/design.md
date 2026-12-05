@@ -156,8 +156,9 @@ scene semantics. `zb` toggles bypass and has no separate clear command; the alar
 `async_alarm_clear_bypass` and the `elkm1.sensor_zone_bypass` service both just re-send the
 same call for that reason. Zone bypass is deliberately not a switch: a switch entity has no
 way to require a code before acting, so exposing bypass that way would let anyone with
-dashboard or automation access silently bypass a zone using the panel's stored PIN with no
-confirmation at all - a materially weaker boundary than the alarm panel card, which can at
+dashboard or automation access bypass a zone with no code prompt at all (the stored PIN
+never stands in for a bypass code; see docs/decisions.md 2026-12-04) and no
+confirmation - a materially weaker boundary than the alarm panel card, which can at
 least prompt a human for a code. `ElkZoneBypassBinarySensor` shows bypass status read-only;
 actually bypassing or clearing a zone's bypass requires the code-required
 `elkm1.sensor_zone_bypass` service. See `docs/decisions.md` 2026-09-05.

@@ -568,3 +568,57 @@ async def test_validate_serial_port_delegates_to_probe_baud() -> None:
 
     assert result == 57600
     mock_probe.assert_called_once_with("COM3", 38400)
+
+
+async def test_read_stream_logs_redact_codes_even_for_bad_frames(caplog) -> None:
+    caplog.set_level("DEBUG", logger="custom_components.elkm1.helpers.transport")
+    connection = Connection("serial://COM1", Notifier())
+    valid_ic = _wire("IC", "000102030405" + "001" + "01")
+    corrupt_ic = valid_ic[:-1] + ("0" if valid_ic[-1] != "0" else "1")
+
+    await _entry_read_stream(connection, _Reader(f"{valid_ic}\r{corrupt_ic}\r".encode()))
+
+    assert "000102030405" not in caplog.text
+    assert "303030313032" not in caplog.text  # hex of the leading code digits
+    assert "Invalid ELK-M1 message" in caplog.text
+    errors = [r for r in caplog.records if r.levelname == "ERROR"]
+    assert all("hex=" not in r.getMessage() for r in errors)
+
+
+async def test_unexpected_connect_error_backs_off_instead_of_ending_the_loop(caplog) -> None:
+    """An exception outside the expected set must not stop reconnecting for good."""
+    manager = ElkConnectionManager(Elk({"url": "serial://COM1"}))
+    attempts = 0
+    second_attempt = asyncio.Event()
+
+    async def _open(*_args, **_kwargs):
+        nonlocal attempts
+        attempts += 1
+        if attempts >= 2:
+            second_attempt.set()
+            await asyncio.Event().wait()
+        raise RuntimeError("serial driver exploded")
+
+    async def _no_sleep(_delay: float) -> None:
+        return None
+
+    with (
+        patch("custom_components.elkm1.helpers.transport.open_probed_serial", _open),
+        patch("custom_components.elkm1.helpers.transport.asyncio.sleep", _no_sleep),
+    ):
+        manager.start()
+        await asyncio.wait_for(second_attempt.wait(), 3)
+        await manager.async_stop()
+
+    assert attempts >= 2
+    assert "Unexpected error connecting to ElkM1" in caplog.text
+
+
+async def test_close_transport_drops_the_write_queue() -> None:
+    connection = Connection("serial://COM1", Notifier())
+    connection.writer = _Writer()
+    connection.send(MessageEncode("0Da1100123400", "AS"))
+
+    await _async_close_transport(connection, set())
+
+    assert not connection._write_queue

@@ -13,6 +13,7 @@ from homeassistant.core import (
 )
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv, service
+from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.util import dt as dt_util
 
 from .const import (
@@ -38,6 +39,8 @@ from .coordinator import ElkDataUpdateCoordinator
 from .models import ElkRuntimeData
 from .programming import async_get_tracker
 
+_PRINTABLE_ASCII = r"^[\x20-\x7e]*$"
+
 SPEAK_SERVICE_SCHEMA = probatio.Schema(
     {
         probatio.Required("number"): probatio.All(probatio.Coerce(int), probatio.Range(min=0, max=999)),
@@ -55,19 +58,29 @@ DISPLAY_MESSAGE_SERVICE_SCHEMA = probatio.Schema(
     {
         probatio.Optional("prefix", default=""): cv.string,
         probatio.Optional("area", default=1): probatio.All(probatio.Coerce(int), probatio.Range(min=1, max=8)),
-        probatio.Optional("line1", default=""): probatio.All(cv.string, probatio.Length(max=16)),
-        probatio.Optional("line2", default=""): probatio.All(cv.string, probatio.Length(max=16)),
+        # Printable ASCII only: CR/LF would inject a second panel command.
+        probatio.Optional("line1", default=""): probatio.All(
+            cv.string, probatio.Length(max=16), probatio.Match(_PRINTABLE_ASCII)
+        ),
+        probatio.Optional("line2", default=""): probatio.All(
+            cv.string, probatio.Length(max=16), probatio.Match(_PRINTABLE_ASCII)
+        ),
         probatio.Optional("beep", default=False): cv.boolean,
         probatio.Optional("clear", default=1): probatio.All(probatio.Coerce(int), probatio.Range(min=0, max=2)),
         probatio.Optional("timeout", default=0): probatio.All(probatio.Coerce(int), probatio.Range(min=0, max=65535)),
     }
 )
 
+# The Elk Programmer app calls these with the Supervisor's admin token and
+# names the person in `user` (the call's own context is the Supervisor), so
+# the field stays caller-supplied but bounded; the services are admin-only.
 PROGRAMMING_SESSION_SCHEMA = probatio.Schema(
     {
-        probatio.Required("source"): cv.string,
-        probatio.Optional("user", default=""): cv.string,
-        probatio.Optional("purpose", default="unspecified"): cv.string,
+        probatio.Required("source"): probatio.All(cv.string, probatio.Length(min=1, max=64)),
+        probatio.Optional("user", default=""): probatio.All(cv.string, probatio.Length(max=64)),
+        probatio.Optional("purpose", default="unspecified"): probatio.All(
+            cv.string, probatio.Length(max=128)
+        ),
     }
 )
 
@@ -81,13 +94,19 @@ SECURITY_SUMMARY_SCHEMA = probatio.Schema(
 def _find_coordinator_by_prefix(
     hass: HomeAssistant, prefix: str
 ) -> ElkDataUpdateCoordinator | None:
-    """Search all config entries for a given prefix's coordinator."""
-    for entry in hass.config_entries.async_entries(DOMAIN):
-        if not entry.runtime_data:
-            continue
-        elk_data: ElkRuntimeData = entry.runtime_data
+    """Return the loaded entry's coordinator for `prefix`.
+
+    Only loaded entries are searched (an unloaded entry has no runtime_data).
+    A call that names no prefix goes to the only panel when there is one.
+    """
+    loaded: list[ElkRuntimeData] = [
+        entry.runtime_data for entry in hass.config_entries.async_loaded_entries(DOMAIN)
+    ]
+    for elk_data in loaded:
         if elk_data.prefix == prefix:
             return elk_data.coordinator
+    if not prefix and len(loaded) == 1:
+        return loaded[0].coordinator
     return None
 
 
@@ -242,8 +261,10 @@ async def async_setup_services(hass: HomeAssistant) -> None:
     hass.services.async_register(
         DOMAIN, "speak_phrase", _async_speak_phrase_service, SPEAK_SERVICE_SCHEMA
     )
-    hass.services.async_register(
-        DOMAIN, "set_time", _async_set_time_service, SET_TIME_SERVICE_SCHEMA
+    # Admin-only: these write the panel clock or the programming audit trail
+    # (a claim clears the "unattributed programming session" repair issue).
+    async_register_admin_service(
+        hass, DOMAIN, "set_time", _async_set_time_service, SET_TIME_SERVICE_SCHEMA
     )
     hass.services.async_register(
         DOMAIN,
@@ -251,13 +272,15 @@ async def async_setup_services(hass: HomeAssistant) -> None:
         _async_display_message_service,
         DISPLAY_MESSAGE_SERVICE_SCHEMA,
     )
-    hass.services.async_register(
+    async_register_admin_service(
+        hass,
         DOMAIN,
         SERVICE_PROGRAMMING_SESSION_START,
         _async_programming_session_start,
         PROGRAMMING_SESSION_SCHEMA,
     )
-    hass.services.async_register(
+    async_register_admin_service(
+        hass,
         DOMAIN,
         SERVICE_PROGRAMMING_SESSION_END,
         _async_programming_session_end,
