@@ -25,6 +25,20 @@ All notable changes to this project will be documented in this file.
   actions target their own panel.
 - Arming an area already armed in another mode reports "disarm first".
 - Diagnostics redact the adapter path and programming-session identity.
+- The arm-request switch's unique ID uses the config entry ID, so two panels with the
+  same prefix each get one; existing switches are migrated in place.
+- `binary_sensor` declares `PARALLEL_UPDATES = 1`, since its zone bypass service writes
+  to the panel.
+
+### Performance
+
+- Element updates are coalesced: a connect or resync that reports hundreds of zones
+  and names publishes one snapshot per 0.1 s window instead of one per element. Area
+  changes (arming, alarms, entry and exit timers) still publish at once.
+- Per-area open door and window zones are computed once per snapshot instead of by
+  each area sensor scanning every zone on every write.
+- The recorder skips the changing list attributes `open_entities`, `open_zones` and
+  `system_trouble_status_parsed`.
 
 ## [2026.09.02.1]
 

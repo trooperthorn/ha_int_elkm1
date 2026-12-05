@@ -18,6 +18,7 @@ from custom_components.elkm1.binary_sensor import (
 from custom_components.elkm1.helpers.elk.const import ZoneLogicalStatus, ZoneType
 from custom_components.elkm1.helpers.elk.zones import Zone
 from custom_components.elkm1.models import AreaData, ElkPanelData, ElkRuntimeData
+from custom_components.elkm1.protocol import open_openings_by_area
 
 
 def _make_zone(index: int, definition: ZoneType, area: int = 0, name: str = "") -> Zone:
@@ -51,9 +52,25 @@ def _sensor_for_area(area_index: int, zones: list[Zone]) -> ElkAreaOpeningsBinar
     sensor = object.__new__(ElkAreaOpeningsBinarySensor)
     sensor._area_index = area_index
     coordinator = MagicMock()
-    coordinator.data = ElkPanelData(num_areas=2, zones=zones)
+    coordinator.data = ElkPanelData(
+        num_areas=2, zones=zones, open_openings_by_area=open_openings_by_area(zones)
+    )
     sensor.coordinator = coordinator
     return sensor
+
+
+def test_open_openings_skip_unconfigured_zones():
+    door = _make_zone(0, ZoneType.BURGLAR_ENTRY_EXIT_1, area=0, name="Front Door")
+    door.setattr("logical_status", ZoneLogicalStatus.VIOLATED, False)
+    door._configured = False
+    assert open_openings_by_area([door]) == {}
+
+
+def test_area_openings_sensor_off_without_data():
+    sensor = _sensor_for_area(0, [])
+    sensor.coordinator.data = None
+    assert sensor.is_on is False
+    assert sensor.extra_state_attributes == {"open_zones": [], "open_zones_count": 0}
 
 
 def test_area_openings_sensor_off_when_all_zones_closed():
@@ -198,18 +215,6 @@ def test_trouble_sensor_extra_state_attributes_reports_the_zone_number():
     data = ElkPanelData(troubles={"fire": True}, trouble_details={"fire": 17})
     sensor = _trouble_sensor("fire", data)
     assert sensor.extra_state_attributes == {"zone_or_device_number": 17}
-
-
-def test_area_openings_sensor_empty_when_coordinator_has_no_data():
-    sensor = _sensor_for_area(0, [])
-    sensor.coordinator.data = None
-    assert sensor._area_opening_zones() == []
-
-
-def test_area_openings_get_enum_value_accepts_a_digit_string():
-    sensor = _sensor_for_area(0, [])
-    assert sensor._get_enum_value("5") == 5
-    assert sensor._get_enum_value("not-a-number") == 0
 
 
 class _FakeCoordinator:
