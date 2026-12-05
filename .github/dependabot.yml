@@ -20,3 +20,21 @@ updates:
         patterns:
           - homeassistant
           - pytest-homeassistant
+      # setuptools is pinned in pyproject.toml [build-system] and, hash-checked,
+      # in requirements-build.txt; they must move together.
+      build-toolchain:
+        patterns:
+          - setuptools
+          - build
+          - packaging
+          - pyproject-hooks
+  # The app image's base (BUILD_FROM tag and digest, bumped together).
+  - package-ecosystem: docker
+    directory: /elk_programmer_app
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      app-base-image:
+        patterns:
+          - "*"

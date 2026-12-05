@@ -1,5 +1,7 @@
 [build-system]
-requires = ["setuptools>=75"]
+# Exact pin, matching requirements-build.txt (the hash-checked copy release.yml
+# builds with); bump both together.
+requires = ["setuptools==84.2.1"]
 build-backend = "setuptools.build_meta"
 
 # The elk-programmer service (src/elk_programmer) is the installer programming

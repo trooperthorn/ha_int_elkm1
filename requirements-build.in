@@ -1,0 +1,9 @@
+# Release build toolchain. release.yml installs requirements-build.txt with
+# --require-hashes and builds with --no-isolation, so the setuptools that builds
+# the wheel is this hash-checked one. Keep setuptools equal to the exact pin in
+# pyproject.toml [build-system].
+# Regenerate on Linux with Python 3.14 (the runner and the app image), so
+# Dependabot's pip-compile support can maintain it:
+#   pip-compile --allow-unsafe --generate-hashes --no-emit-index-url --strip-extras --output-file=requirements-build.txt requirements-build.in
+build==1.6.1
+setuptools==84.2.1

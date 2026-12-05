@@ -103,7 +103,49 @@ the deterministic HACS archive of the integration (HACS installs it because
 version. Each has an SPDX SBOM, a line in `SHA256SUMS`, and provenance and
 SBOM attestations. The release workflow's summary prints the verification
 commands; the short form is `gh attestation verify <asset> -R trooperthorn/ha_int_elkm1`.
-The app's Dockerfile checks the wheel against `SHA256SUMS` before installing it.
+
+The release also carries `constraints.txt`, the wheel's runtime dependencies
+pinned by version and SHA-256, and it has its own line in `SHA256SUMS`. The
+app's Dockerfile downloads the wheel, `constraints.txt` and `SHA256SUMS` for
+its version and checks the first two against the third. It then installs with
+`pip --require-hashes -r constraints.txt` plus a one-line requirement that
+carries the wheel's hash from `SHA256SUMS`, and runs `pip check`. It uses
+`-r`, not `-c`, because pip 25.1 (tested) rejects hashes given only in a
+constraints file. The CI image scan (`ELK_PROGRAMMER_SOURCE=git`) installs the
+same `constraints.txt` from the commit under test, so Grype sees the
+dependency set a release would ship.
+
+The release runs as two jobs. `build` has a read-only token: it runs the
+repository's scripts, builds the archive and the wheel, writes the SBOMs and
+`SHA256SUMS`, and uploads `dist/` as a workflow artifact. `publish` holds
+`contents`, `attestations` and `id-token` write. It has no checkout: it
+downloads `dist/`, re-checks it against `SHA256SUMS`, attests, then tags,
+drafts, uploads and publishes.
+
+### Pinned build and runtime files
+
+| File | Generated from | Used by |
+|---|---|---|
+| `constraints.txt` | `constraints.in` | release asset; app image install; CI image scan |
+| `requirements-build.txt` | `requirements-build.in` | `release.yml` wheel build (`--require-hashes`, `--no-isolation`) |
+| `requirements-programmer.txt` | hand-pinned | programmer CI job |
+
+Both `.txt` files are pip-compile output, which Dependabot's `pip` ecosystem
+keeps current. Regenerate them on Linux with Python 3.14, because that is what
+the runner and the app image use and pip-compile resolves platform markers for
+the machine it runs on. The exact command is in each `.in` file's header:
+
+```bash
+pip-compile --allow-unsafe --generate-hashes --no-emit-index-url --strip-extras \
+  --output-file=constraints.txt constraints.in
+```
+
+When `[project].dependencies` in `pyproject.toml` changes, update
+`constraints.in` to match, regenerate `constraints.txt`, and keep the runtime
+pins in `requirements-programmer.txt` equal to it, so CI tests the versions
+that ship. The setuptools pin in `pyproject.toml` `[build-system]` and the one
+in `requirements-build.in` move together; Dependabot's `build-toolchain` group
+bumps them in one PR.
 
 ## Runtime knobs
 
