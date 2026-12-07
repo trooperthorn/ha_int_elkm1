@@ -4,6 +4,9 @@ blueprint:
     Arms the ELK-M1 security system in Night mode when sleep mode activates. If doors 
     or windows are open, it announces the totals, pauses for 5 seconds, and then 
     sequentially reads out the specific open zones by name using Elk-M1 vocabulary IDs.
+
+    Arming sends no code, so turn on "Arm with the stored PIN when no code is entered"
+    in the Elk-M1 integration's Configure dialog (off by default).
   domain: automation
   source_url: https://github.com/trooperthorn/ha_int_elkm1/blob/main/blueprints/automation/night_perimeter.yaml
 

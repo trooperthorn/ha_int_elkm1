@@ -47,6 +47,27 @@ async def test_diagnostics_redacts_identity_secrets(
     assert result["config_entry"]["config_filters"]["pin"] == "**REDACTED**"
     assert result["transport"]["reconnect_count"] == 2
     assert result["health"] == {"push": "active", "fallback_poll": "healthy"}
+    assert result["config_entry"]["data"]["device_id"] == "**REDACTED**"
+
+
+async def test_diagnostics_redacts_programming_session_identity(
+    hass, mock_serial_entry
+) -> None:
+    from custom_components.elkm1.programming import async_get_tracker
+
+    tracker = async_get_tracker(hass)
+    await tracker.async_claim("elk_programmer", "abc123userid", "edit users")
+    coordinator = MagicMock(data=None, connected=False, last_update_success=True)
+    coordinator.transport_diagnostics = {"broadcast_counts": {}}
+    mock_serial_entry.runtime_data = ElkRuntimeData(
+        prefix="panel", mac=None, auto_configure=False, config={}, coordinator=coordinator
+    )
+
+    result = await async_get_config_entry_diagnostics(hass, mock_serial_entry)
+
+    assert "abc123userid" not in str(result)
+    assert result["programming"]["claim"]["user"] == "**REDACTED**"
+    assert result["programming"]["claim"]["purpose"] == "edit users"
 
 
 def _element(**attrs) -> MagicMock:

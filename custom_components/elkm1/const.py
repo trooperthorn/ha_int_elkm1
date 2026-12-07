@@ -25,6 +25,9 @@ CONNECTION_SERIAL = "serial"
 COORDINATOR_UPDATE_INTERVAL = 30
 
 CONF_POLL_INTERVAL = "poll_interval"
+# Opt-in: let an arm request with no code use the stored PIN. Never applies to
+# disarm or bypass. See docs/decisions.md 2026-12-04.
+CONF_ALLOW_STORED_PIN_FOR_ARM = "allow_stored_pin_for_arm"
 DEFAULT_POLL_INTERVAL = COORDINATOR_UPDATE_INTERVAL
 MIN_POLL_INTERVAL = 5
 MAX_POLL_INTERVAL = 300
@@ -67,8 +70,13 @@ ATTR_USER_NUMBER = "user_number"
 ATTR_VALID = "valid"
 ATTR_VALUE = "value"
 
+# A service code is validated as text first so "0", signs, and more than six
+# digits are rejected instead of being coerced into a frame. See
+# docs/decisions.md 2026-12-04.
 ELK_USER_CODE_SERVICE_SCHEMA: dict[Any, Any] = {
-    probatio.Required(ATTR_CODE): probatio.All(probatio.Coerce(int), probatio.Range(0, 999999))
+    probatio.Required(ATTR_CODE): probatio.All(
+        cv.string, probatio.Match(r"^[0-9]{4,6}$"), probatio.Coerce(int)
+    )
 }
 
 SERVICE_ALARM_BYPASS = "alarm_bypass"
