@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from homeassistant.components.alarm_control_panel import AlarmControlPanelState
 from homeassistant.components.alarm_control_panel.const import AlarmControlPanelEntityFeature
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 
 from custom_components.elkm1.alarm_control_panel import ElkAlarmControlPanel
 from custom_components.elkm1.models import AreaData, ElkPanelData
@@ -112,13 +112,37 @@ def test_alarm_state_pending_on_entry_delay_alone():
     )
 
 
-async def test_disarm_with_no_code_defaults_to_zero():
+async def test_disarm_with_no_code_passes_none_not_zero():
+    """A missing code reaches the coordinator as None, which then refuses it;
+    it is never coerced to 0 (which used to select the stored PIN)."""
     panel = _panel(AreaData())
     panel.coordinator.async_alarm_disarm = AsyncMock(return_value=True)
 
     await panel.async_alarm_disarm(None)
 
-    panel.coordinator.async_alarm_disarm.assert_called_once_with(0, 0)
+    panel.coordinator.async_alarm_disarm.assert_called_once_with(0, None)
+
+
+@pytest.mark.parametrize("code", ["0", "123", "1234567", "-1234", "12a4", " 1234", "١٢٣٤"])
+async def test_malformed_codes_are_rejected_before_the_coordinator(code):
+    panel = _panel(AreaData())
+    panel.coordinator.async_alarm_disarm = AsyncMock(return_value=True)
+
+    with pytest.raises(ServiceValidationError) as err:
+        await panel.async_alarm_disarm(code)
+
+    assert err.value.translation_key == "invalid_pin"
+    assert not err.value.translation_placeholders
+    panel.coordinator.async_alarm_disarm.assert_not_called()
+
+
+async def test_well_formed_code_is_passed_as_an_int():
+    panel = _panel(AreaData())
+    panel.coordinator.async_alarm_arm_away = AsyncMock(return_value=True)
+
+    await panel.async_alarm_arm_away("001234")
+
+    panel.coordinator.async_alarm_arm_away.assert_called_once_with(0, 1234)
 
 
 def test_alarm_state_none_before_coordinator_has_data():

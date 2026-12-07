@@ -92,6 +92,12 @@ async def _try_baud(
         if writer is not None:
             writer.close()
         return None
+    except BaseException:
+        # Cancellation (the caller's 30 s connect timeout, an unload, a config
+        # flow closing) must not leave the port open and locked.
+        if writer is not None:
+            writer.close()
+        raise
 
     writer.close()
     return None

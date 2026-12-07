@@ -25,6 +25,7 @@ from .protocol import (
     ALARM_STATE_ENTRANCE_DELAY,
     alarm_is_active,
 )
+from .util import parse_user_code
 
 STATE_ALARM_TRIGGERED = AlarmControlPanelState.TRIGGERED
 STATE_ARMED_AWAY = AlarmControlPanelState.ARMED_AWAY
@@ -191,16 +192,13 @@ class ElkAlarmControlPanel(ElkEntity, AlarmControlPanelEntity):
             "bypassed_zones_count": len(global_data.bypassed_zones),
         }
 
-    def _get_code_val(self, code: str | None) -> int:
-        """Safely convert HA string PIN to Elk required integer."""
-        if not code:
-            return 0
-        try:
-            return int(code)
-        except ValueError as err:
-            raise HomeAssistantError(
-                translation_domain=DOMAIN, translation_key="invalid_pin"
-            ) from err
+    def _get_code_val(self, code: str | None) -> int | None:
+        """Validate the caller's code; None means no code was entered.
+
+        The coordinator decides whether a missing code may fall back to the
+        stored PIN (arming only, opt-in). It never silently becomes 0.
+        """
+        return parse_user_code(code)
 
     async def _async_run_command(self, coro: Any, action_desc: str) -> None:
         """Await a coordinator command, raising HomeAssistantError on failure."""

@@ -34,7 +34,7 @@ blueprint:
 
     arrival_action:
       name: Disarm System Action (Arrival)
-      description: The action to execute when the first person arrives home (e.g., alarm_control_panel.alarm_disarm).
+      description: The action to execute when the first person arrives home (e.g., alarm_control_panel.alarm_disarm). Elk-M1 always requires a code to disarm; the stored PIN never stands in for it.
       selector:
         action: {}
 

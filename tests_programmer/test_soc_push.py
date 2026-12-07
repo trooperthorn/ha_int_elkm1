@@ -130,3 +130,47 @@ async def test_transport_error_is_reported_not_raised(tmp_path: Path) -> None:
     pusher = SocPusher(ha, tmp_path, tmp_path / "audit.jsonl")
     result = await pusher.push()
     assert result["sent"] == 0 and "503" in str(result["error"])
+
+
+async def test_push_resumes_from_a_byte_offset_not_the_start(tmp_path: Path) -> None:
+    """Each push reads only lines after the acknowledged one, not the whole file."""
+    log = _write_audit(tmp_path / "audit.jsonl", 5)
+    soc = FakeSoc()
+    ha = HomeAssistant("tok", http_base="http://supervisor")
+    ha.use_transport(httpx.MockTransport(soc.handle))
+    pusher = SocPusher(ha, tmp_path, tmp_path / "audit.jsonl")
+    await pusher.push()
+    assert pusher.last_seq == 5 and pusher._pos_seq == 5
+    assert pusher._pos == (tmp_path / "audit.jsonl").stat().st_size
+    # Garbage before the offset would break a full re-read; the offset read never sees it.
+    raw = (tmp_path / "audit.jsonl").read_bytes()
+    (tmp_path / "audit.jsonl").write_bytes(
+        b"x" * (len(raw.splitlines()[0])) + raw[len(raw.splitlines()[0]) :]
+    )
+    log.record("later", "user-1", "Alice")
+    assert (await pusher.push())["sent"] == 1
+    assert soc.received[-1] == 6
+
+
+async def test_gap_rewinds_the_offset(tmp_path: Path) -> None:
+    _write_audit(tmp_path / "audit.jsonl", 6)
+    soc = FakeSoc()
+    ha = HomeAssistant("tok", http_base="http://supervisor")
+    ha.use_transport(httpx.MockTransport(soc.handle))
+    pusher = SocPusher(ha, tmp_path, tmp_path / "audit.jsonl")
+    await pusher.push()
+    # HA SOC lost its store and now holds only the first two records.
+    soc.head = 2
+    soc.received.clear()
+    pusher.last_seq = 2
+    AuditLog(tmp_path / "audit.jsonl").record("later", "user-1", "Alice")
+    assert (await pusher.push())["sent"] == 5
+    assert soc.received == [3, 4, 5, 6, 7]
+
+
+def test_secret_is_cached_after_first_read(tmp_path: Path) -> None:
+    ha = HomeAssistant("tok", http_base="http://supervisor")
+    pusher = SocPusher(ha, tmp_path, tmp_path / "audit.jsonl")
+    first = pusher.secret()
+    (tmp_path / "soc_secret").unlink()
+    assert pusher.secret() == first

@@ -9,9 +9,12 @@ editor, which ElkRP's Jet database never allowed.
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
 
 from . import specs
 from .records import Record, blank_record
@@ -29,6 +32,27 @@ class Connection:
     secure: bool = False
     serial_port: str = ""
     baud: int = 115200
+
+
+class ConnectionModel(BaseModel):
+    """The validated shape of ``Connection`` for account files and the API.
+
+    Account files are user-supplied documents and the page renders these
+    values, so every field is typed and bounded before it reaches the
+    dataclass; a ``port`` or ``baud`` that is not an integer is refused.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    method: Literal["network", "serial"] = "network"
+    host: str = Field("", max_length=253)
+    port: int = Field(2101, ge=1, le=65535)
+    secure: bool = False
+    serial_port: str = Field("", max_length=255)
+    baud: int = Field(115200, ge=300, le=921600)
+
+    def to_connection(self) -> Connection:
+        return Connection(**self.model_dump())
 
 
 @dataclass
@@ -93,7 +117,7 @@ class Account:
             name=doc.get("name", ""),
             notes=doc.get("notes", ""),
             identity=PanelIdentity(**doc.get("identity", {})),
-            connection=Connection(**doc.get("connection", {})),
+            connection=ConnectionModel.model_validate(doc.get("connection", {})).to_connection(),
             rules_text=doc.get("rules_text", ""),
         )
         for name, table in doc.get("tables", {}).items():
@@ -102,7 +126,10 @@ class Account:
         return acct
 
     def save(self, path: Path) -> None:
-        path.write_text(self.to_json(), encoding="utf-8")
+        """Write through a temporary file and swap it in, so a crash never truncates."""
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(self.to_json(), encoding="utf-8")
+        os.replace(tmp, path)
 
     @classmethod
     def load(cls, path: Path) -> Account:

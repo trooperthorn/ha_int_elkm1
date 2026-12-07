@@ -13,6 +13,7 @@ import hmac
 import json
 import os
 import secrets
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -25,10 +26,24 @@ SCRYPT_R = 8
 SCRYPT_P = 1
 SCRYPT_MAXMEM = 64 * 1024 * 1024
 SESSION_TTL = 15 * 60
+# A session ends this long after login however active it is.
+SESSION_MAX_AGE = 8 * 60 * 60
 STEP_UP_TTL = 15 * 60
 LOCKOUT_FAILURES = 5
 LOCKOUT_SECONDS = 15 * 60
+# Failures from all users together before every user is locked out; one user's
+# failures lock out only that user.
+GLOBAL_LOCKOUT_FAILURES = 20
 FAILURE_DELAY = 1.0
+PASSPHRASE_MIN = 12
+# scrypt cost does not depend on input length, but hashing megabytes of input
+# still costs time; nothing longer than this is accepted anywhere.
+PASSPHRASE_MAX = 256
+
+# The Supervisor's ingress proxy. In app mode the X-Remote-User-* headers are
+# trusted only on connections from this address; any other container on the
+# hassio network can reach port 8099 and set them itself.
+INGRESS_PROXY = "172.30.32.2"
 
 
 class AuthError(Exception):
@@ -45,6 +60,22 @@ class LockedOut(AuthError):
 
 class BadPassphrase(AuthError):
     pass
+
+
+def write_secret_file(path: Path, text: str) -> None:
+    """Write ``text`` to ``path`` through a new 0600 file, then swap it in.
+
+    The temporary file is created with ``O_EXCL`` and mode 0600 in one call,
+    so there is no moment when the content sits in a file with wider
+    permissions. A stale temporary file from a crash is removed first.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.unlink(missing_ok=True)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    tmp.replace(path)
 
 
 def _hash(passphrase: str, salt: bytes) -> bytes:
@@ -69,19 +100,19 @@ class PassphraseStore:
         return self.path.is_file()
 
     def set(self, passphrase: str) -> None:
-        if len(passphrase) < 12:
-            raise ValueError("passphrase must be at least 12 characters")
+        if len(passphrase) < PASSPHRASE_MIN:
+            raise ValueError(f"passphrase must be at least {PASSPHRASE_MIN} characters")
+        if len(passphrase) > PASSPHRASE_MAX:
+            raise ValueError(f"passphrase must be at most {PASSPHRASE_MAX} characters")
         salt = secrets.token_bytes(16)
         doc = {"salt": salt.hex(), "hash": _hash(passphrase, salt).hex(), "n": SCRYPT_N}
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(doc), encoding="utf-8")
-        os.chmod(tmp, 0o600)
-        tmp.replace(self.path)
+        write_secret_file(self.path, json.dumps(doc))
 
     def check(self, passphrase: str) -> bool:
         if not self.is_set():
             raise NotSetUp("no passphrase has been set")
+        if len(passphrase) > PASSPHRASE_MAX:
+            return False
         doc = json.loads(self.path.read_text(encoding="utf-8"))
         expected = bytes.fromhex(doc["hash"])
         return hmac.compare_digest(_hash(passphrase, bytes.fromhex(doc["salt"])), expected)
@@ -97,7 +128,7 @@ class Session:
     write_until: float = 0.0
 
     def alive(self, now: float) -> bool:
-        return now - self.last_seen < SESSION_TTL
+        return now - self.last_seen < SESSION_TTL and now - self.created < SESSION_MAX_AGE
 
     def can_write(self, now: float) -> bool:
         return self.write_until > now
@@ -107,6 +138,7 @@ class Session:
 class Lockout:
     failures: int = 0
     until: float = 0.0
+    limit: int = LOCKOUT_FAILURES
 
     def check(self, now: float) -> None:
         if self.until > now:
@@ -115,7 +147,7 @@ class Lockout:
     def failed(self, now: float) -> bool:
         """Record a failure; return True when this one triggers the lockout."""
         self.failures += 1
-        if self.failures >= LOCKOUT_FAILURES:
+        if self.failures >= self.limit:
             self.failures = 0
             self.until = now + LOCKOUT_SECONDS
             return True
@@ -130,7 +162,11 @@ class AuditLog:
 
     def __init__(self, path: Path) -> None:
         self.path = path
+        # Endpoints run on worker threads; two records written at once would
+        # both chain to the same previous hash and break the chain.
+        self._lock = threading.Lock()
         self._last_hash = self._tail_hash()
+        self._verified: tuple[tuple[int, int], tuple[bool, int]] | None = None
         self.on_record: Callable[[], None] | None = None
 
     def _tail_hash(self) -> str:
@@ -151,27 +187,43 @@ class AuditLog:
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
     def record(self, event: str, user_id: str, user_name: str, **details: Any) -> dict[str, Any]:
-        content = {
-            "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-            "event": event,
-            "user_id": user_id,
-            "user_name": user_name,
-            "details": details,
-            "previous": self._last_hash,
-        }
-        entry = {**content, "hash": self._digest(content, self._last_hash)}
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self.path.open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(entry, sort_keys=True) + "\n")
-        self._last_hash = str(entry["hash"])
+        with self._lock:
+            content = {
+                "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "event": event,
+                "user_id": user_id,
+                "user_name": user_name,
+                "details": details,
+                "previous": self._last_hash,
+            }
+            entry = {**content, "hash": self._digest(content, self._last_hash)}
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            with self.path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(entry, sort_keys=True) + "\n")
+            self._last_hash = str(entry["hash"])
         if self.on_record is not None:
             self.on_record()
         return entry
 
     def verify(self) -> tuple[bool, int]:
-        """Walk the chain; return (intact, number of the first bad line or the count)."""
+        """Walk the chain; return (intact, number of the first bad line or the count).
+
+        The result is cached against the file's size and modification time,
+        so the status poll does not re-hash the whole log; any write, ours or
+        anyone else's, changes the key and forces a fresh walk.
+        """
         if not self.path.is_file():
             return True, 0
+        st = self.path.stat()
+        key = (st.st_size, st.st_mtime_ns)
+        cached = self._verified
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        result = self._walk()
+        self._verified = (key, result)
+        return result
+
+    def _walk(self) -> tuple[bool, int]:
         previous = ""
         n = 0
         with self.path.open("r", encoding="utf-8") as fh:
@@ -196,8 +248,12 @@ class AccessControl:
     passphrase: PassphraseStore = field(init=False)
     audit: AuditLog = field(init=False)
     sessions: dict[str, Session] = field(default_factory=dict)
-    lockout: Lockout = field(default_factory=Lockout)
+    lockouts: dict[str, Lockout] = field(default_factory=dict)
+    global_lockout: Lockout = field(default_factory=lambda: Lockout(limit=GLOBAL_LOCKOUT_FAILURES))
     clock: Any = time.time
+    # Serialises check, verify and count, so concurrent guesses cannot all
+    # pass the lockout check before any of them is counted.
+    _auth_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def __post_init__(self) -> None:
         self.passphrase = PassphraseStore(self.data_dir / "passphrase.json")
@@ -213,28 +269,44 @@ class AccessControl:
         self.audit.record("setup", user_id, user_name)
 
     def rotate(self, session: Session, current: str, new: str) -> None:
+        """Change the passphrase; every session and write grant ends with it."""
         self._check(session.user_id, session.user_name, current, "rotate")
         self.passphrase.set(new)
-        self.audit.record("rotate", session.user_id, session.user_name)
+        ended = len(self.sessions)
+        self.sessions.clear()
+        self.audit.record("rotate", session.user_id, session.user_name, sessions_ended=ended)
 
     def _check(self, user_id: str, user_name: str, passphrase: str, purpose: str) -> None:
-        now = self.clock()
-        self.lockout.check(now)
-        try:
-            ok = self.passphrase.check(passphrase)
-        except NotSetUp:
-            self.audit.record("login_failed", user_id, user_name, reason="not set up")
-            raise
-        if ok:
-            self.lockout.succeeded()
-            return
-        time.sleep(FAILURE_DELAY)
-        locked = self.lockout.failed(now)
-        self.audit.record("login_failed", user_id, user_name, purpose=purpose)
-        if locked:
-            self.audit.record("lockout", user_id, user_name, seconds=LOCKOUT_SECONDS)
-            raise LockedOut("too many failures; locked out")
-        raise BadPassphrase("wrong passphrase")
+        with self._auth_lock:
+            now = self.clock()
+            user_lockout = self.lockouts.setdefault(user_id, Lockout())
+            try:
+                self.global_lockout.check(now)
+            except LockedOut as err:
+                raise LockedOut(f"too many failures from all users; {err}") from None
+            user_lockout.check(now)
+            try:
+                ok = self.passphrase.check(passphrase)
+            except NotSetUp:
+                self.audit.record("login_failed", user_id, user_name, reason="not set up")
+                raise
+            if ok:
+                user_lockout.succeeded()
+                self.global_lockout.succeeded()
+                return
+            time.sleep(FAILURE_DELAY)
+            locked = user_lockout.failed(now)
+            locked_all = self.global_lockout.failed(now)
+            self.audit.record("login_failed", user_id, user_name, purpose=purpose)
+            if locked_all:
+                self.audit.record(
+                    "lockout", user_id, user_name, seconds=LOCKOUT_SECONDS, scope="all users"
+                )
+                raise LockedOut("too many failures from all users; locked out")
+            if locked:
+                self.audit.record("lockout", user_id, user_name, seconds=LOCKOUT_SECONDS)
+                raise LockedOut("too many failures; locked out")
+            raise BadPassphrase("wrong passphrase")
 
     def login(self, user_id: str, user_name: str, passphrase: str) -> Session:
         self._check(user_id, user_name, passphrase, "login")
@@ -244,8 +316,12 @@ class AccessControl:
         self.audit.record("login", user_id, user_name)
         return session
 
-    def resolve(self, token: str | None, user_id: str) -> Session | None:
-        """Return the live session for this token if it belongs to this user."""
+    def resolve(self, token: str | None, user_id: str, touch: bool = True) -> Session | None:
+        """Return the live session for this token if it belongs to this user.
+
+        ``touch`` refreshes the idle timer; background polls pass False so an
+        open tab that nobody uses still lets the session and the app expire.
+        """
         if not token:
             return None
         session = self.sessions.get(token)
@@ -256,7 +332,8 @@ class AccessControl:
         if session.user_id != user_id:
             self.audit.record("session_user_mismatch", user_id, "", session_user=session.user_id)
             return None
-        session.last_seen = now
+        if touch:
+            session.last_seen = now
         return session
 
     def step_up(self, session: Session, passphrase: str) -> None:

@@ -221,3 +221,93 @@ async def test_background_verify_logs_a_warning_on_a_non_fatal_error(
         await hass.async_block_till_done()
 
     assert "Panel verification encountered non-fatal error" in caplog.text
+
+
+async def test_baud_data_change_does_not_reload_but_option_change_does(
+    hass, mock_serial_entry
+):
+    """A detected baud written to entry.data must not reload the integration."""
+    mock_serial_entry.add_to_hass(hass)
+
+    with patch(
+        "custom_components.elkm1.coordinator.ElkDataUpdateCoordinator.async_config_entry_first_refresh",
+        _fake_first_refresh,
+    ):
+        assert await hass.config_entries.async_setup(mock_serial_entry.entry_id)
+        await hass.async_block_till_done()
+
+        with patch.object(
+            hass.config_entries, "async_reload", AsyncMock(return_value=True)
+        ) as reload:
+            hass.config_entries.async_update_entry(
+                mock_serial_entry, data={**mock_serial_entry.data, CONF_BAUD_RATE: 9600}
+            )
+            await hass.async_block_till_done()
+            reload.assert_not_awaited()
+
+            hass.config_entries.async_update_entry(
+                mock_serial_entry, options={CONF_POLL_INTERVAL: 45}
+            )
+            await hass.async_block_till_done()
+            reload.assert_awaited_once_with(mock_serial_entry.entry_id)
+
+
+async def test_setup_loads_programming_history_before_entries(hass):
+    """async_setup loads the tracker so an early RP status cannot overwrite history."""
+    from custom_components.elkm1 import async_setup
+    from custom_components.elkm1.programming import async_get_tracker
+
+    tracker = async_get_tracker(hass)
+    with (
+        patch.object(tracker, "async_load", AsyncMock()) as load,
+        patch("custom_components.elkm1.async_setup_services", AsyncMock()),
+    ):
+        assert await async_setup(hass, {})
+
+    load.assert_awaited_once()
+
+
+async def test_stored_pin_arming_option_reaches_the_coordinator(hass, mock_serial_entry):
+    from custom_components.elkm1.const import CONF_ALLOW_STORED_PIN_FOR_ARM
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data=dict(mock_serial_entry.data),
+        options={CONF_ALLOW_STORED_PIN_FOR_ARM: True},
+        unique_id="serial:/dev/ttyUSB7",
+    )
+    entry.add_to_hass(hass)
+    with patch(
+        "custom_components.elkm1.coordinator.ElkDataUpdateCoordinator.async_config_entry_first_refresh",
+        _fake_first_refresh,
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    assert entry.runtime_data.coordinator._allow_stored_pin_for_arm is True
+
+
+async def test_arm_request_switch_unique_id_moves_to_the_entry_id(hass, mock_serial_entry):
+    """The prefix-based id collided across panels; setup migrates it in place."""
+    from homeassistant.helpers import entity_registry as er
+
+    mock_serial_entry.add_to_hass(hass)
+    prefix = mock_serial_entry.data.get("prefix", "")
+    registry = er.async_get(hass)
+    legacy = registry.async_get_or_create(
+        "switch",
+        DOMAIN,
+        f"elkm1_{prefix}_arm_request".lower(),
+        config_entry=mock_serial_entry,
+    )
+
+    with patch(
+        "custom_components.elkm1.coordinator.ElkDataUpdateCoordinator.async_config_entry_first_refresh",
+        _fake_first_refresh,
+    ):
+        assert await hass.config_entries.async_setup(mock_serial_entry.entry_id)
+        await hass.async_block_till_done()
+
+    migrated = registry.async_get(legacy.entity_id)
+    assert migrated is not None
+    assert migrated.unique_id == f"{mock_serial_entry.entry_id}_arm_request"

@@ -13,12 +13,18 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from asyncio import timeout as asyncio_timeout
 from collections import deque
 from collections.abc import Callable
 from typing import Any, NamedTuple
 
-from .message import MessageEncode, checksum as _checksum
+from .message import (
+    MessageEncode,
+    checksum as _checksum,
+    is_printable_ascii,
+    redact_frame,
+)
 from .notify import Notifier
 
 _LOGGER = logging.getLogger(__name__)
@@ -26,6 +32,13 @@ _LOGGER = logging.getLogger(__name__)
 # the command that lost it - kept short relative to real round trips for
 # exactly that reason. See docs/decisions.md 2026-09-05.
 MESSAGE_RESPONSE_TIME = 1.5
+# A queued command that has not been written within this long is dropped.
+# Matches coordinator.COMMAND_RESPONSE_TIMEOUT: once the caller has been told
+# its command did not confirm, the panel must never act on it later (an old
+# disarm written after a reconnect or behind a name sync). Priority entries
+# (the panel-driven sd/cv/tr request chains) are written next, so they never
+# age out. See docs/decisions.md 2026-12-04.
+QUEUED_WRITE_TTL = 6.0
 
 
 class QueuedWrite(NamedTuple):
@@ -34,6 +47,7 @@ class QueuedWrite(NamedTuple):
     msg: str
     response_cmd: str | None
     timeout: float = 5.0
+    expires_at: float | None = None
 
 
 class Connection:
@@ -69,9 +83,9 @@ class Connection:
 
         async def write_msg(q_entry: QueuedWrite) -> None:
             msg = f"{q_entry.msg}{_checksum(q_entry.msg)}\r\n"
-            _LOGGER.debug("write_data '%s'", msg[:-2])
+            _LOGGER.debug("write_data '%s'", redact_frame(msg[:-2]))
             assert self.writer is not None
-            self.writer.write(msg.encode())
+            self.writer.write(msg.encode("ascii"))
 
         async def await_msg_response(q_entry: QueuedWrite) -> None:
             self.awaiting_response_command = q_entry.response_cmd
@@ -91,6 +105,11 @@ class Connection:
             self._check_write_queue.clear()
             if self._write_queue:
                 q_entry = self._write_queue.popleft()
+                if q_entry.expires_at is not None and time.monotonic() > q_entry.expires_at:
+                    _LOGGER.debug(
+                        "Dropping expired queued ELK-M1 command '%s'", redact_frame(q_entry.msg)
+                    )
+                    continue
                 await write_msg(q_entry)
                 if q_entry.response_cmd:
                     await await_msg_response(q_entry)
@@ -110,7 +129,15 @@ class Connection:
             raise ConnectionError("ELK-M1 command rejected while ELKRP has the panel paused")
         if self.writer is None:
             raise ConnectionError("ELK-M1 command rejected because the transport is disconnected")
-        self._send(QueuedWrite(msg.message, msg.response_command), priority_send)
+        if not is_printable_ascii(msg.message):
+            # Last line of defence for every encoder: a CR/LF would split the
+            # frame, and a non-ASCII character breaks the length and checksum.
+            raise ValueError("ELK-M1 command rejected: frame contains non-printable characters")
+        expires_at = None if priority_send else time.monotonic() + QUEUED_WRITE_TTL
+        self._send(
+            QueuedWrite(msg.message, msg.response_command, expires_at=expires_at),
+            priority_send,
+        )
 
     def is_connected(self) -> bool:
         """Whether a transport is currently open."""
@@ -129,6 +156,16 @@ class Connection:
         """Resume sending once ElkRP has disconnected."""
         self._paused = False
 
+    def reset_queue(self) -> None:
+        """Forget every unwritten command and any reply being waited on.
+
+        Called whenever the transport goes away: a command queued before a
+        disconnect must not be written after the reconnect.
+        """
+        self._write_queue.clear()
+        self.awaiting_response_command = None
+        self.response_received.clear()
+
     def disconnect(self, reason: str = "") -> None:
         """Close the transport and cancel this connection's own tasks."""
         if reason:
@@ -138,6 +175,7 @@ class Connection:
         if self.writer:
             self.writer.close()
             self.writer = None
+        self.reset_queue()
         for task in self.tasks:
             if asyncio.current_task() != task:
                 task.cancel()

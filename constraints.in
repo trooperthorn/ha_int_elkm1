@@ -6,6 +6,7 @@
 # Dependabot's pip-compile support can maintain it:
 #   pip-compile --allow-unsafe --generate-hashes --no-emit-index-url --strip-extras --output-file=constraints.txt constraints.in
 fastapi>=0.141
+pydantic>=2.10
 uvicorn[standard]>=0.40
 serialx>=1.9.0
 httpx>=0.28

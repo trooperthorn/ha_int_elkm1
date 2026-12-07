@@ -9,24 +9,29 @@
     },
     "error": {
       "cannot_connect": "[%key:common::config_flow::error::cannot_connect%]",
-      "unknown": "[%key:common::config_flow::error::unknown%]"
+      "unknown": "[%key:common::config_flow::error::unknown%]",
+      "invalid_pin": "The PIN must be 4 to 6 digits, or left blank."
     },
     "step": {
       "user": {
         "data": {
           "serial_port": "USB / Serial Port",
           "prefix": "A unique prefix (leave blank if you only have one Elk-M1).",
-          "pin": "PIN code used for panel actions when required."
+          "pin": "Optional 4 to 6 digit PIN. Used only when the stored-PIN arming option is turned on."
         },
         "description": "Select one serial port. Only the selected port is opened and sent the Elk-M1 version request while its baud is detected.",
         "title": "Connect via USB / Serial"
       },
       "elkm1_options": {
         "data": {
-          "poll_interval": "Fallback polling interval (seconds)"
+          "poll_interval": "Fallback polling interval (seconds)",
+          "allow_stored_pin_for_arm": "Arm with the stored PIN when no code is entered"
         },
         "description": "The panel was verified. Choose the fallback polling interval used when an expected push update is unavailable.",
-        "title": "Elk-M1 options"
+        "title": "Elk-M1 options",
+        "data_description": {
+          "allow_stored_pin_for_arm": "Off by default. When on, an arm request that has no code uses the PIN saved for this panel. Disarm and bypass always require a code. Anyone who can control the alarm entity can then arm it without a code."
+        }
       },
       "reconfigure": {
         "data": {
@@ -43,9 +48,13 @@
     "step": {
       "init": {
         "data": {
-          "poll_interval": "Polling fallback interval (seconds)"
+          "poll_interval": "Polling fallback interval (seconds)",
+          "allow_stored_pin_for_arm": "Arm with the stored PIN when no code is entered"
         },
-        "description": "Elk-M1 normally pushes state changes as they happen. This interval only matters as a fallback poll rate for panels with broadcast categories disabled in Global Programming."
+        "description": "Elk-M1 normally pushes state changes as they happen. This interval only matters as a fallback poll rate for panels with broadcast categories disabled in Global Programming.",
+        "data_description": {
+          "allow_stored_pin_for_arm": "Off by default. When on, an arm request that has no code uses the PIN saved for this panel. Disarm and bypass always require a code. Anyone who can control the alarm entity can then arm it without a code."
+        }
       }
     }
   },
@@ -184,13 +193,19 @@
       "message": "No ElkM1 coordinator with prefix {prefix} found"
     },
     "invalid_pin": {
-      "message": "ELK-M1 PIN must contain numeric digits only"
+      "message": "The code must be 4 to 6 digits."
     },
     "area_command_failed": {
       "message": "Error {action} area {area_num}: {error}"
     },
     "network_entry_unsupported": {
       "message": "This Elk-M1 entry uses a network connection, which this integration no longer supports"
+    },
+    "code_required": {
+      "message": "Enter a code. A stored PIN is never used to disarm or bypass, and is used to arm only when that option is turned on."
+    },
+    "disarm_first": {
+      "message": "The area is already armed in another mode. Disarm it first."
     }
   },
   "issues": {
@@ -224,7 +239,7 @@
       "description": "Arms the Elk-M1 in home instant mode.",
       "fields": {
         "code": {
-          "description": "Alarm code to arm the alarm control panel.",
+          "description": "Alarm code to arm the alarm control panel. 4 to 6 digits.",
           "name": "Code"
         }
       },
@@ -244,7 +259,7 @@
       "description": "Bypasses all zones for the area.",
       "fields": {
         "code": {
-          "description": "Alarm code to authorize the bypass of the alarm control panel.",
+          "description": "Alarm code to authorize the bypass of the alarm control panel. 4 to 6 digits.",
           "name": "Code"
         }
       },
@@ -254,7 +269,7 @@
       "description": "Removes bypass on all zones for the area.",
       "fields": {
         "code": {
-          "description": "Alarm code to authorize the bypass clear of the alarm control panel.",
+          "description": "Alarm code to authorize the bypass clear of the alarm control panel. 4 to 6 digits.",
           "name": "Code"
         }
       },
@@ -264,7 +279,7 @@
       "description": "Force arm-away, overriding any violated zone that allows it. A zone with bypass disabled in its own zone options (e.g. a main entry/exit door, by installer design) is excluded from force-arm the same way it is excluded from a normal bypass, and stays violated.",
       "fields": {
         "code": {
-          "description": "Alarm code to authorize the force arm.",
+          "description": "Alarm code to authorize the force arm. 4 to 6 digits.",
           "name": "Code"
         }
       },
@@ -296,7 +311,7 @@
           "name": "Clear"
         },
         "line1": {
-          "description": "Up to 16 characters of text (truncated if too long).",
+          "description": "Up to 16 printable ASCII characters. Longer text, line breaks, and accented or other non-ASCII characters are rejected.",
           "name": "Line 1"
         },
         "line2": {
@@ -332,7 +347,7 @@
       "description": "Bypasses zone.",
       "fields": {
         "code": {
-          "description": "Alarm code to authorize the bypass of the zone.",
+          "description": "Alarm code to authorize the bypass of the zone. 4 to 6 digits.",
           "name": "Code"
         }
       },
@@ -410,7 +425,7 @@
         },
         "user": {
           "name": "User",
-          "description": "The Home Assistant user id operating the tool."
+          "description": "Who operated the tool, as the caller reports it (the Elk Programmer app sends the Home Assistant user id). At most 64 characters. Admin only."
         },
         "purpose": {
           "name": "Purpose",
@@ -428,7 +443,7 @@
         },
         "user": {
           "name": "User",
-          "description": "The Home Assistant user id operating the tool."
+          "description": "Who operated the tool, as the caller reports it (the Elk Programmer app sends the Home Assistant user id). At most 64 characters. Admin only."
         }
       }
     }
