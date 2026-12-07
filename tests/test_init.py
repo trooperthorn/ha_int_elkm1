@@ -285,3 +285,29 @@ async def test_stored_pin_arming_option_reaches_the_coordinator(hass, mock_seria
         await hass.async_block_till_done()
 
     assert entry.runtime_data.coordinator._allow_stored_pin_for_arm is True
+
+
+async def test_arm_request_switch_unique_id_moves_to_the_entry_id(hass, mock_serial_entry):
+    """The prefix-based id collided across panels; setup migrates it in place."""
+    from homeassistant.helpers import entity_registry as er
+
+    mock_serial_entry.add_to_hass(hass)
+    prefix = mock_serial_entry.data.get("prefix", "")
+    registry = er.async_get(hass)
+    legacy = registry.async_get_or_create(
+        "switch",
+        DOMAIN,
+        f"elkm1_{prefix}_arm_request".lower(),
+        config_entry=mock_serial_entry,
+    )
+
+    with patch(
+        "custom_components.elkm1.coordinator.ElkDataUpdateCoordinator.async_config_entry_first_refresh",
+        _fake_first_refresh,
+    ):
+        assert await hass.config_entries.async_setup(mock_serial_entry.entry_id)
+        await hass.async_block_till_done()
+
+    migrated = registry.async_get(legacy.entity_id)
+    assert migrated is not None
+    assert migrated.unique_id == f"{mock_serial_entry.entry_id}_arm_request"

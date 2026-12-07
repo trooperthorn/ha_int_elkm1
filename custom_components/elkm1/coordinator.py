@@ -53,6 +53,7 @@ from .protocol import (
     alarm_is_fire,
     alarm_is_panic,
     numeric_value,
+    open_openings_by_area,
     protocol_value,
 )
 from .util import is_valid_user_code, parse_user_code
@@ -69,6 +70,9 @@ POLL_RESPONSE_TIMEOUT = 12.0
 # answers leaves _entry_connect's own reconnect loop with nothing to react to;
 # see docs/decisions.md.
 POLL_TIMEOUT_RECONNECT_THRESHOLD = 2
+# Element callbacks arrive in bursts (a connect or resync reports every zone,
+# output and name), so non-area changes publish one snapshot per window.
+PUSH_COALESCE_DELAY = 0.1
 
 
 class ElkDataUpdateCoordinator(DataUpdateCoordinator[ElkPanelData]):
@@ -118,6 +122,7 @@ class ElkDataUpdateCoordinator(DataUpdateCoordinator[ElkPanelData]):
         self.last_push_update: datetime | None = None
         self.last_poll_success: datetime | None = None
         self._consecutive_poll_timeouts = 0
+        self._push_handle: asyncio.TimerHandle | None = None
         self.data = ElkPanelData()
 
     @property
@@ -210,7 +215,7 @@ class ElkDataUpdateCoordinator(DataUpdateCoordinator[ElkPanelData]):
                     # (_async_refresh) logs recovery for us automatically.
                     if not self.last_update_success:
                         _LOGGER.info("Elk-M1 connection recovered")
-                    self.async_set_updated_data(self._build_normalized_data())
+                    self._push_snapshot()
             else:
                 login_failed_event.set()
 
@@ -253,15 +258,50 @@ class ElkDataUpdateCoordinator(DataUpdateCoordinator[ElkPanelData]):
 
         self._register_push_callbacks()
 
+    def _schedule_push(self) -> None:
+        """Publish a snapshot after the coalescing window; repeat calls join it."""
+        if self._push_handle is None:
+            self._push_handle = self.hass.loop.call_later(
+                PUSH_COALESCE_DELAY, self._flush_scheduled_push
+            )
+
+    def _flush_scheduled_push(self) -> None:
+        self._push_handle = None
+        self.async_set_updated_data(self._build_normalized_data())
+
+    def _cancel_scheduled_push(self) -> None:
+        if self._push_handle is not None:
+            self._push_handle.cancel()
+            self._push_handle = None
+
+    def _push_snapshot(self) -> None:
+        """Publish now; this snapshot also covers any pending coalesced push."""
+        self._cancel_scheduled_push()
+        self.async_set_updated_data(self._build_normalized_data())
+
+    async def async_shutdown(self) -> None:
+        """Drop a pending coalesced push, then shut the coordinator down."""
+        self._cancel_scheduled_push()
+        await super().async_shutdown()
+
     def _register_push_callbacks(self) -> None:
-        """Push a fresh snapshot whenever any tracked element changes state."""
+        """Publish a fresh snapshot whenever any tracked element changes state.
+
+        Area changes (arming, alarm, entry/exit timers) publish at once so the
+        alarm entity adds no latency; everything else is coalesced.
+        """
         assert self._elk is not None
 
         def _on_change(_element: Any, _changeset: dict[str, Any]) -> None:
-            self.async_set_updated_data(self._build_normalized_data())
+            self._schedule_push()
+
+        def _on_area_change(_element: Any, _changeset: dict[str, Any]) -> None:
+            self._push_snapshot()
+
+        for area in self._elk.areas:
+            area.add_callback(_on_area_change)
 
         for collection_name in (
-            "areas",
             "zones",
             "outputs",
             "tasks",
@@ -317,7 +357,7 @@ class ElkDataUpdateCoordinator(DataUpdateCoordinator[ElkPanelData]):
                 ATTR_VALID: valid,
             },
         )
-        self.async_set_updated_data(self._build_normalized_data())
+        self._push_snapshot()
 
     def _handle_keypad_detail(
         self,
@@ -367,6 +407,8 @@ class ElkDataUpdateCoordinator(DataUpdateCoordinator[ElkPanelData]):
         if self._connection_manager is not None:
             self._connection_manager.mark_disconnected()
         self._consecutive_poll_timeouts = 0
+        # A pending push would publish success after the panel went away.
+        self._cancel_scheduled_push()
         self.async_set_update_error(UpdateFailed("ELK-M1 transport disconnected"))
 
     def _handle_timer_event(
@@ -415,7 +457,7 @@ class ElkDataUpdateCoordinator(DataUpdateCoordinator[ElkPanelData]):
         connected = self._get_enum_value(remote_programming_status) != 0
         if self.config_entry is not None:
             async_get_tracker(self.hass).async_rp_status(self.config_entry.entry_id, connected)
-        self.async_set_updated_data(self._build_normalized_data())
+        self._push_snapshot()
 
     def _handle_installer_exit(self) -> None:
         """IE: programming ended, from a keypad or a remote session; the hub resyncs."""
@@ -440,16 +482,21 @@ class ElkDataUpdateCoordinator(DataUpdateCoordinator[ElkPanelData]):
     def _handle_description_sync(
         self, desc_type: int, unit: int, desc: str, show_on_keypad: bool
     ) -> None:
-        """Notify listeners as each element's panel-assigned name arrives."""
-        self.async_update_listeners()
+        """Refresh derived names (the last user's) once a burst of SD replies settles.
+
+        Element names arrive through the element callbacks already; only user
+        names live outside them, so this joins the coalesced push.
+        """
+        self._schedule_push()
 
     def _handle_trouble_status(self, system_trouble_status: str) -> None:
         """Store the raw SS trouble string and push an updated snapshot."""
         self._raw_trouble_status = normalize_trouble_status(system_trouble_status)
-        self.async_set_updated_data(self._build_normalized_data())
+        self._push_snapshot()
 
     async def async_disconnect(self) -> None:
         """Disconnect from ELK-M1 panel."""
+        self._cancel_scheduled_push()
         manager = self._connection_manager
         self._connection_manager = None
         if manager is not None:
@@ -588,6 +635,7 @@ class ElkDataUpdateCoordinator(DataUpdateCoordinator[ElkPanelData]):
             panel_temperature=panel_temp,
             fire_alarm_active=fire_alarm,
             bypassed_zones=bypassed_names,
+            open_openings_by_area=open_openings_by_area(zones),
         )
 
     async def _async_update_data(self) -> ElkPanelData:

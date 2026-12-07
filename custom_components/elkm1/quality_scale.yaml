@@ -117,8 +117,8 @@ rules:
     comment: |
       PARALLEL_UPDATES = 1 on every platform that writes to the panel's
       single serialized command buffer: alarm_control_panel, switch,
-      sensor (zone bypass/trigger services), climate, light, number,
-      scene, time. binary_sensor is read-only and left unset.
+      sensor and binary_sensor (zone bypass/trigger services), climate,
+      light, number, scene, time.
   reauthentication-flow:
     status: exempt
     comment: |

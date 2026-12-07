@@ -19,6 +19,7 @@ from .coordinator import ElkDataUpdateCoordinator
 from .entity import ElkEntity, async_add_dynamic_entities, create_elk_system_device_info
 from .helpers.elk.const import ThermostatMode, ThermostatSetting
 from .models import ElkRuntimeData
+from .util import arm_request_unique_id
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -72,7 +73,8 @@ class ElkArmRequestSwitch(ElkEntity, SwitchEntity):
         self._prefix = config_entry.data.get("prefix", "")
         self._mac = config_entry.unique_id
 
-        self._attr_unique_id = f"elkm1_{self._prefix}_arm_request".lower()
+        # Two panels can share a prefix; the entry id cannot collide.
+        self._attr_unique_id = arm_request_unique_id(config_entry.entry_id)
         self._attr_is_on = False
 
     @property
