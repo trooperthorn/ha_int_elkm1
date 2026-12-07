@@ -17,6 +17,7 @@ from homeassistant.exceptions import (
 from homeassistant.helpers.update_coordinator import (
     DataUpdateCoordinator,
     UpdateFailed,
+    UpdateFailedUnreachable,
 )
 
 from .const import (
@@ -254,7 +255,11 @@ class ElkDataUpdateCoordinator(DataUpdateCoordinator[ElkPanelData]):
         if succeeded_task not in done:
             await manager.async_stop()
             self._elk = None
-            raise UpdateFailed(f"Timed out connecting to Elk-M1 at {self._url}")
+            raise UpdateFailedUnreachable(
+                translation_domain=DOMAIN,
+                translation_key="connect_timeout",
+                translation_placeholders={"connection_url": self._url},
+            )
 
         self._register_push_callbacks()
 
@@ -643,7 +648,9 @@ class ElkDataUpdateCoordinator(DataUpdateCoordinator[ElkPanelData]):
         if self.config_entry is not None:
             async_get_tracker(self.hass).async_check_claim(self.config_entry.entry_id)
         if not self._elk or not self._elk.is_connected():
-            raise UpdateFailed("Not connected to Elk-M1")
+            raise UpdateFailedUnreachable(
+                translation_domain=DOMAIN, translation_key="not_connected"
+            )
 
         expected = {"AS", "AZ", "CS", "SS", "LW"}
         received: set[str] = set()
@@ -676,9 +683,22 @@ class ElkDataUpdateCoordinator(DataUpdateCoordinator[ElkPanelData]):
                     POLL_TIMEOUT_RECONNECT_THRESHOLD,
                 )
                 await self._force_reconnect()
-            raise UpdateFailed(f"ELK-M1 status refresh timed out waiting for: {missing}") from err
+            # A panel that answered part of the refresh is reachable.
+            failure = UpdateFailed if received else UpdateFailedUnreachable
+            raise failure(
+                translation_domain=DOMAIN,
+                translation_key="refresh_timeout",
+                translation_placeholders={"missing": missing},
+            ) from err
         except (ConnectionError, OSError) as err:
-            raise UpdateFailed(f"ELK-M1 status refresh could not be sent: {err}") from err
+            # While ElkRP holds the panel, our writes are refused, but the panel
+            # is reachable: it reported the ElkRP session itself.
+            failure = UpdateFailed if self._elk.is_paused() else UpdateFailedUnreachable
+            raise failure(
+                translation_domain=DOMAIN,
+                translation_key="refresh_send_failed",
+                translation_placeholders={"error": str(err)},
+            ) from err
         finally:
             for command, handler in handlers.items():
                 self._elk.remove_handler(command, handler)

@@ -61,6 +61,25 @@ All notable changes to this project will be documented in this file.
   longer keep the token. Prepare-release treats only a 404 as "no release".
   Dependabot also watches the app's base image.
 
+### Changed
+
+- Home Assistant 2026.12.0 is the minimum version. The test suite runs on
+  `pytest-homeassistant` 2026.12.0 and core 2026.12.0, on Python 3.14.2 or later.
+- The panel device is registered from its `DeviceInfo` instead of unpacking it as a
+  dict, which core 2026.12 reports as deprecated and 2027.12 stops accepting. A panel
+  version that is not known yet no longer clears the version shown on the device.
+- Changing the entity ID of the remote programming sensor applies in place instead of
+  removing and re-adding the entity, ahead of core 2027.11 removing the re-add path.
+- A panel that cannot be reached during a status refresh (no transport, a request that
+  cannot be written, or no reply at all) is logged once at info level instead of as an
+  error. A refresh the panel answered only in part, or one refused while ElkRP holds the
+  panel, is still logged as an error. These refresh errors and the missing serial port
+  check now have translated messages.
+- The manifest declares its Marketplace categories (alarm systems, smart home hubs) and
+  its connectivity (`serial`). The README installs through the Marketplace instead of
+  HACS, which Home Assistant blocks from 2026.11, and hides its GitHub-only badges and
+  install steps from the Marketplace page.
+
 ## [2026.09.02.1]
 
 Safety hardening against the manufacturer-published ELK-M1 RS-232 ASCII Protocol v1.90.

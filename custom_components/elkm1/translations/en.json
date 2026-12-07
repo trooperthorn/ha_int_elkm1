@@ -206,6 +206,21 @@
     },
     "disarm_first": {
       "message": "The area is already armed in another mode. Disarm it first."
+    },
+    "connect_timeout": {
+      "message": "Timed out connecting to Elk-M1 at {connection_url}"
+    },
+    "not_connected": {
+      "message": "Not connected to Elk-M1"
+    },
+    "refresh_timeout": {
+      "message": "ELK-M1 status refresh timed out waiting for: {missing}"
+    },
+    "refresh_send_failed": {
+      "message": "ELK-M1 status refresh could not be sent: {error}"
+    },
+    "serial_port_missing": {
+      "message": "Serial port not configured"
     }
   },
   "issues": {

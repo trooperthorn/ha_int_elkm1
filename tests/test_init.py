@@ -6,12 +6,27 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.exceptions import ConfigEntryError
-from homeassistant.helpers import issue_registry as ir
+from homeassistant.helpers import device_registry as dr, issue_registry as ir
+from homeassistant.helpers.device_registry import DeviceInfo
 from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.elkm1 import async_migrate_entry
-from custom_components.elkm1.const import CONF_BAUD_RATE, CONF_POLL_INTERVAL, DOMAIN
+from custom_components.elkm1.const import (
+    CONF_BAUD_RATE,
+    CONF_POLL_INTERVAL,
+    DOMAIN,
+    MANUFACTURER,
+    MODEL,
+)
 from custom_components.elkm1.models import ElkPanelData
+
+FIRST_REFRESH = (
+    "custom_components.elkm1.coordinator.ElkDataUpdateCoordinator"
+    ".async_config_entry_first_refresh"
+)
+
+# Logged by core 2026.12 for any dict-style use of a DeviceInfo.
+DEVICE_INFO_MAPPING_DEPRECATION = "which is deprecated as device infos are dataclasses"
 
 
 async def _fake_first_refresh(self) -> None:
@@ -180,6 +195,23 @@ async def test_setup_entry_raises_config_entry_not_ready_on_first_refresh_failur
     disconnect_mock.assert_awaited_once()
 
 
+async def test_setup_without_a_serial_port_is_not_ready(hass):
+    """An entry with no serial port is retried, with a translated reason."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={"connection_type": "serial", "prefix": ""},
+        version=3,
+        minor_version=1,
+    )
+    entry.add_to_hass(hass)
+
+    assert not await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert entry.state is ConfigEntryState.SETUP_RETRY
+    assert entry.error_reason_translation_key == "serial_port_missing"
+
+
 async def test_setup_entry_reraises_config_entry_auth_failed_unchanged(
     hass, mock_serial_entry
 ):
@@ -311,3 +343,51 @@ async def test_arm_request_switch_unique_id_moves_to_the_entry_id(hass, mock_ser
     migrated = registry.async_get(legacy.entity_id)
     assert migrated is not None
     assert migrated.unique_id == f"{mock_serial_entry.entry_id}_arm_request"
+
+
+async def test_setup_registers_the_panel_device_from_a_device_info(
+    hass, mock_serial_entry, caplog
+):
+    """The panel device is registered from a DeviceInfo, without dict-style use."""
+    mock_serial_entry.add_to_hass(hass)
+
+    async def _first_refresh_with_version(self) -> None:
+        self.data = ElkPanelData(panel_version="5.3.10")
+
+    with patch(FIRST_REFRESH, _first_refresh_with_version):
+        assert await hass.config_entries.async_setup(mock_serial_entry.entry_id)
+        await hass.async_block_till_done()
+
+    assert DEVICE_INFO_MAPPING_DEPRECATION not in caplog.text
+    device = dr.async_get(hass).async_get_device_by_identifier(
+        (DOMAIN, mock_serial_entry.entry_id), mock_serial_entry.entry_id
+    )
+    assert device is not None
+    assert device.name == "Elk-M1"
+    assert device.manufacturer == MANUFACTURER
+    assert device.model == MODEL
+    assert device.sw_version == "5.3.10"
+
+
+async def test_unknown_panel_version_keeps_the_registered_sw_version(
+    hass, mock_serial_entry
+):
+    """A panel version that is not known yet leaves the device's sw_version as it is."""
+    mock_serial_entry.add_to_hass(hass)
+    registry = dr.async_get(hass)
+    registry.async_get_or_create_from_info(
+        config_entry_id=mock_serial_entry.entry_id,
+        device_info=DeviceInfo(
+            identifiers={(DOMAIN, mock_serial_entry.entry_id)}, sw_version="5.2.0"
+        ),
+    )
+
+    with patch(FIRST_REFRESH, _fake_first_refresh):
+        assert await hass.config_entries.async_setup(mock_serial_entry.entry_id)
+        await hass.async_block_till_done()
+
+    device = registry.async_get_device_by_identifier(
+        (DOMAIN, mock_serial_entry.entry_id), mock_serial_entry.entry_id
+    )
+    assert device is not None
+    assert device.sw_version == "5.2.0"
