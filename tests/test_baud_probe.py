@@ -223,3 +223,29 @@ async def test_probe_baud_closes_the_connection_and_returns_detected_rate() -> N
 
     assert baud == 19200
     assert writer.closed is True
+
+
+async def test_try_baud_closes_the_port_when_cancelled() -> None:
+    """A cancelled probe (outer connect timeout, unload) must not leak the port."""
+    import asyncio
+
+    writer = _Writer()
+    reading = asyncio.Event()
+
+    class _HangingReader:
+        async def read(self, _size: int) -> bytes:
+            reading.set()
+            await asyncio.Event().wait()
+            return b""
+
+    with patch(
+        "custom_components.elkm1.helpers.baud_probe.serialx.open_serial_connection",
+        AsyncMock(return_value=(_HangingReader(), writer)),
+    ):
+        task = asyncio.create_task(_try_baud("/dev/ttyUSB0", 115200))
+        await reading.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    assert writer.closed

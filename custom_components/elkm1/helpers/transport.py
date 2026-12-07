@@ -15,7 +15,7 @@ from typing import Any
 from .baud_probe import BaudProbeError, open_probed_serial, probe_baud
 from .elk import Elk
 from .elk.connection import Connection
-from .elk.message import decode, kc_detail_decode
+from .elk.message import decode, kc_detail_decode, redact_frame
 from .elk.util import parse_url
 from .framing import MAX_FRAME_CHARS, extract_frames
 
@@ -46,21 +46,20 @@ async def _entry_read_stream(connection: Connection, reader: asyncio.StreamReade
             if len(line) > MAX_FRAME_CHARS:
                 _LOGGER.error("Discarding overlength ELK-M1 frame")
                 continue
-            _LOGGER.debug("ELK-M1 received frame '%s'", line)
+            _LOGGER.debug("ELK-M1 received frame '%s'", redact_frame(line))
             try:
                 decoded = decode(line)
             except (ValueError, AttributeError) as err:
-                _LOGGER.error("Invalid ELK-M1 message '%s': %s", line, err)
+                _LOGGER.error("Invalid ELK-M1 message '%s': %s", redact_frame(line), err)
                 if "Bad checksum" in str(err):
-                    # Temporary diagnostic for the 2026-09 RR-checksum
-                    # investigation (docs/decisions.md): dump every frame
-                    # extracted from this same read() so a mis-split
-                    # between adjacent frames would be visible, not just
-                    # the one that failed. Remove once that's resolved.
-                    _LOGGER.error(
+                    # Diagnostic for the 2026-09 RR-checksum investigation
+                    # (docs/decisions.md): every frame from the same read(),
+                    # so a mis-split between adjacent frames is visible.
+                    # Debug level and redacted: frames can carry user codes.
+                    _LOGGER.debug(
                         "Bad-checksum diagnostic: %d frame(s) this read, hex=%s",
                         len(frames),
-                        [f.encode("ISO-8859-1").hex() for f in frames],
+                        [redact_frame(f).encode("ISO-8859-1").hex() for f in frames],
                     )
                 continue
 
@@ -96,7 +95,13 @@ async def _entry_connect(connection: Connection) -> None:
                     connection.on_baud_detected(baud)
         except asyncio.CancelledError:
             raise
-        except (TimeoutError, ValueError, OSError, BaudProbeError) as err:
+        except Exception as err:
+            # Any failure, including one this loop did not anticipate (a
+            # serialx error outside OSError, or an exception raised by the
+            # on_baud_detected callback), backs off and retries; it must never
+            # end the reconnect loop for good.
+            if not isinstance(err, (TimeoutError, ValueError, OSError, BaudProbeError)):
+                _LOGGER.exception("Unexpected error connecting to ElkM1")
             next_delay = min(MAX_RETRY_DELAY, retry_delay * 2)
             connection.retry_delay = next_delay
             if connection.on_failure:
@@ -149,6 +154,7 @@ async def _async_close_transport(connection: Connection, tasks: set[asyncio.Task
 
     writer = connection.writer
     connection.writer = None
+    connection.reset_queue()
     if writer is not None:
         writer.close()
         wait_closed = getattr(writer, "wait_closed", None)

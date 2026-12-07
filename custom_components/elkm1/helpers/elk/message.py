@@ -57,6 +57,45 @@ MessageEncode = namedtuple("MessageEncode", ["message", "response_command"])
 MsgHandler = Callable[..., None]
 
 
+def is_printable_ascii(text: str) -> bool:
+    """True when every character is printable ASCII (0x20-0x7E).
+
+    CR or LF inside a frame body would end the frame early, and the panel
+    would read the rest as a second, separately checksummed command.
+    """
+    return all(" " <= char <= "~" for char in text)
+
+
+# Where each command carries user-code digits: (start, end) in the frame as it
+# is logged (length prefix included, checksum and CRLF optional). Outbound
+# arm/disarm is "a" + level + area + 6-digit code; zb is zone(3) + area(1) +
+# code(6); ua is the 6-digit code. Inbound IC echoes an invalid code in 12
+# characters, and UA reports the user code in 6.
+_CODE_FIELDS: dict[str, tuple[int, int]] = {
+    "zb": (8, 14),
+    "ua": (4, 10),
+    "IC": (4, 16),
+    "UA": (4, 10),
+}
+
+
+def redact_frame(frame: str) -> str:
+    """Mask user-code digits in a frame before it is logged."""
+    if len(frame) < 4:
+        return frame
+    command = frame[2:4]
+    if frame[2] == "a" and not frame[3].isalpha():
+        start, end = 5, 11
+    elif command in _CODE_FIELDS:
+        start, end = _CODE_FIELDS[command]
+    else:
+        return frame
+    end = min(end, len(frame))
+    if start >= end:
+        return frame
+    return frame[:start] + "*" * (end - start) + frame[end:]
+
+
 def checksum(body: str) -> str:
     """Two's-complement mod-256 checksum, as 2 uppercase hex chars.
 
@@ -106,13 +145,13 @@ def _is_valid_length_and_checksum(msg: str) -> tuple[bool, str]:
         if int(msg[:2], 16) != (len(msg) - 2):
             return (
                 False,
-                f"Incorrect message length, expected {msg[:2]}, got {len(msg) - 2:02X}. Msg {msg}",
+                f"Incorrect message length, expected {msg[:2]}, got {len(msg) - 2:02X}",
             )
         total = int(msg[-2:], 16)
         for char in msg[:-2]:
             total += ord(char)
         if (total % 256) != 0:
-            return False, f"Bad checksum. Msg: {msg}"
+            return False, "Bad checksum"
     except ValueError:
         return False, "Message invalid"
 
@@ -121,7 +160,7 @@ def _is_valid_length_and_checksum(msg: str) -> tuple[bool, str]:
 
 def _chk_len(msg: str, msg_len: str) -> None:
     if msg[:2] != msg_len:
-        raise ValueError(f"Expected msg len {msg_len}. Got msg {msg}")
+        raise ValueError(f"Expected msg len {msg_len}, got {msg[:2]}")
 
 
 def _pc_all_decode(msg: str) -> dict[str, int] | None:
@@ -584,7 +623,12 @@ def dm_encode(keypad_area: int, clear: int, beep: bool, timeout: int, line1: str
     with * key") actually showed the message, matching the spec's own worked
     example. See docs/live_qualification.md before changing the default
     anywhere that calls this.
+
+    Text must be printable ASCII: a CR or LF would let the text carry a
+    second, valid command to the panel (see docs/decisions.md 2026-12-04).
     """
+    if not (is_printable_ascii(line1) and is_printable_ascii(line2)):
+        raise ValueError("Keypad text must be printable ASCII")
     return MessageEncode(
         _finalize(
             f"dm{keypad_area + 1:1}{clear:1}{int(beep):1}"

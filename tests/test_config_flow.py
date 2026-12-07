@@ -10,12 +10,18 @@ from __future__ import annotations
 
 from unittest.mock import AsyncMock, patch
 
+import pytest
 from homeassistant import config_entries
 from homeassistant.helpers import selector
 from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.elkm1.config_flow import get_persistent_port_path
-from custom_components.elkm1.const import CONF_PIN, CONF_POLL_INTERVAL, DOMAIN
+from custom_components.elkm1.const import (
+    CONF_ALLOW_STORED_PIN_FOR_ARM,
+    CONF_PIN,
+    CONF_POLL_INTERVAL,
+    DOMAIN,
+)
 
 
 def _selector_for(schema, key) -> selector.TextSelector:
@@ -352,3 +358,72 @@ def test_get_persistent_port_path_skips_symlink_realpath_error():
         ),
     ):
         assert get_persistent_port_path("/dev/ttyUSB0") == "/dev/ttyUSB0"
+
+
+@pytest.mark.parametrize("pin", ["0", "123", "1234567", "12a4", "-1234"])
+async def test_malformed_pin_is_rejected_before_the_port_is_probed(hass, pin):
+    validate = AsyncMock(return_value=57600)
+    with patch("custom_components.elkm1.config_flow.validate_serial_port", validate):
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": config_entries.SOURCE_USER}
+        )
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {"serial_port": "/dev/ttyUSB0", "prefix": "elkm1", "pin": pin},
+        )
+
+    assert result["type"] == "form"
+    assert result["errors"] == {CONF_PIN: "invalid_pin"}
+    validate.assert_not_awaited()
+
+
+async def test_reconfigure_rejects_a_malformed_pin(hass, mock_serial_entry):
+    mock_serial_entry.add_to_hass(hass)
+    validate = AsyncMock(return_value=38400)
+    with patch("custom_components.elkm1.config_flow.validate_serial_port", validate):
+        result = await mock_serial_entry.start_reconfigure_flow(hass)
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {"serial_port": "/dev/ttyUSB0", "prefix": "elkm1", "pin": "12345678"},
+        )
+
+    assert result["errors"] == {CONF_PIN: "invalid_pin"}
+    validate.assert_not_awaited()
+
+
+async def test_stored_pin_arming_option_defaults_off(hass):
+    with (
+        patch(
+            "custom_components.elkm1.config_flow.validate_serial_port",
+            AsyncMock(return_value=115200),
+        ),
+        patch(
+            "custom_components.elkm1.config_flow.get_persistent_port_path",
+            side_effect=lambda value: value,
+        ),
+        patch("custom_components.elkm1.async_setup_entry", AsyncMock(return_value=True)),
+    ):
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": config_entries.SOURCE_USER}
+        )
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {"serial_port": "/dev/ttyUSB9", "prefix": "elkm1", "pin": "123456"},
+        )
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_POLL_INTERVAL: 60}
+        )
+
+    assert result["data"][CONF_PIN] == "123456"
+    assert result["options"][CONF_ALLOW_STORED_PIN_FOR_ARM] is False
+
+
+async def test_options_flow_can_opt_in_to_stored_pin_arming(hass, mock_serial_entry):
+    mock_serial_entry.add_to_hass(hass)
+    result = await hass.config_entries.options.async_init(mock_serial_entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {CONF_POLL_INTERVAL: 90, CONF_ALLOW_STORED_PIN_FOR_ARM: True}
+    )
+
+    assert result["type"] == "create_entry"
+    assert mock_serial_entry.options[CONF_ALLOW_STORED_PIN_FOR_ARM] is True

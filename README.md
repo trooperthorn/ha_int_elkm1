@@ -102,22 +102,24 @@ versions.
    automatically, then **ELK options > Complete**.
 
 Afterward, **Settings > Devices & Services > Elk-M1 > Configure** lets you change the
-poll-interval fallback, and **Reconfigure** lets you change the connection itself
+poll-interval fallback and the stored-PIN arming option, and **Reconfigure** lets you change the connection itself
 without deleting and re-adding the integration.
 
 ### PIN and password fields
 
 The panel PIN you enter during setup or reconfigure is masked on screen and is never
 displayed in the clear, including when reopening the form to change it later (it shows
-as a password field, pre-filled but hidden, rather than plain text). It is stored in Home
-Assistant's own config-entry storage like any other integration credential, and is
-redacted from any diagnostics download. It exists purely as a fallback for automations
-or service calls that omit a `code` field (so an unattended automation can still arm or
-disarm) - it does not weaken the Lovelace alarm card's own requirement that a person type
-the real code before arming or disarming from the dashboard. Avoid typing the code
-directly into an automation or script's action data; let it fall through to this stored
-value instead, so the code never appears in your automation configuration at all. See
-`docs/decisions.md` (2026-09-05) for the full reasoning.
+as a password field, pre-filled but hidden, rather than plain text). It must be 4 to 6
+digits, or left blank. It is stored in Home Assistant's own config-entry storage like any
+other integration credential, and is redacted from any diagnostics download.
+
+Every disarm, arm, and bypass needs a code from the caller by default. The stored PIN is
+used only when you turn on **Arm with the stored PIN when no code is entered** under
+**Configure**, and then only to arm: disarm and bypass always require the caller's own
+code, and a malformed code is rejected before anything is sent to the panel. Turn the
+option on only if an unattended automation has to arm the system, and remember that it
+lets anyone who can control the alarm entity arm it without a code. See
+`docs/decisions.md` (2026-12-04) for the reasoning.
 
 ## What it creates
 

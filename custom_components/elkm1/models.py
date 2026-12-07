@@ -81,3 +81,5 @@ class ElkPanelData:
     panel_temperature: float | None = None
     fire_alarm_active: bool = False
     bypassed_zones: list[str] = field(default_factory=list)
+    # Names of violated door/window zones, keyed by 0-based area index.
+    open_openings_by_area: dict[int, list[str]] = field(default_factory=dict)

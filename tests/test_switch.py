@@ -85,7 +85,7 @@ def test_arm_request_switch_init_sets_unique_id_and_defaults_off():
     config_entry.unique_id = "aa:bb:cc:dd:ee:ff"
     config_entry.entry_id = "entry1"
     switch = ElkArmRequestSwitch(coordinator, config_entry)
-    assert switch._attr_unique_id == "elkm1_elkm1_arm_request"
+    assert switch._attr_unique_id == "entry1_arm_request"
     assert switch.is_on is False
 
 

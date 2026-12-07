@@ -8,7 +8,7 @@ alarm_bypass:
   fields:
     code:
       name: Code
-      description: Alarm code to authorize the bypass of the alarm control panel.
+      description: Alarm code to authorize the bypass of the alarm control panel. 4 to 6 digits.
       required: true
       example: 4242
       selector:
@@ -24,7 +24,7 @@ alarm_clear_bypass:
   fields:
     code:
       name: Code
-      description: Alarm code to authorize the bypass clear of the alarm control panel.
+      description: Alarm code to authorize the bypass clear of the alarm control panel. 4 to 6 digits.
       required: true
       example: 4242
       selector:
@@ -40,7 +40,7 @@ alarm_arm_home_instant:
   fields:
     code:
       name: Code
-      description: Alarm code to arm the alarm control panel.
+      description: Alarm code to arm the alarm control panel. 4 to 6 digits.
       required: true
       example: 1234
       selector:
@@ -56,7 +56,7 @@ alarm_arm_night_instant:
   fields:
     code:
       name: Code
-      description: Alarm code to arm the alarm control panel.
+      description: Alarm code to arm the alarm control panel. 4 to 6 digits.
       required: true
       example: 1234
       selector:
@@ -76,7 +76,7 @@ alarm_force_arm_away:
   fields:
     code:
       name: Code
-      description: Alarm code to authorize the force arm.
+      description: Alarm code to authorize the force arm. 4 to 6 digits.
       required: true
       example: 1234
       selector:
@@ -94,7 +94,7 @@ alarm_force_arm_stay:
   fields:
     code:
       name: Code
-      description: Alarm code to authorize the force arm.
+      description: Alarm code to authorize the force arm. 4 to 6 digits.
       required: true
       example: 1234
       selector:
@@ -121,7 +121,7 @@ display_message:
     clear:
       name: Clear
       description: 0=clear message, 1=clear message with * key, 2=Display until timeout.
-      default: 0
+      default: 1
       selector:
         number:
           min: 0
@@ -142,14 +142,14 @@ display_message:
           max: 65535
     line1:
       name: Line 1
-      description: Up to 16 characters of text (truncated if too long).
+      description: Up to 16 printable ASCII characters. Longer text, line breaks, and non-ASCII characters are rejected.
       example: The answer to life.
       default: ""
       selector:
         text:
     line2:
       name: Line 2
-      description: Up to 16 characters of text (truncated if too long).
+      description: Up to 16 printable ASCII characters. Longer text, line breaks, and non-ASCII characters are rejected.
       example: the universe, and everything.
       default: ""
       selector:
@@ -189,7 +189,7 @@ programming_session_start:
         text:
     user:
       name: User
-      description: The Home Assistant user id operating the tool.
+      description: Who operated the tool, as the caller reports it. At most 64 characters. Admin only.
       selector:
         text:
     purpose:
@@ -211,7 +211,7 @@ programming_session_end:
         text:
     user:
       name: User
-      description: The Home Assistant user id operating the tool.
+      description: Who operated the tool, as the caller reports it. At most 64 characters. Admin only.
       selector:
         text:
 
@@ -1226,7 +1226,7 @@ sensor_zone_bypass:
   fields:
     code:
       name: Code
-      description: Alarm code to authorize the bypass of the zone.
+      description: Alarm code to authorize the bypass of the zone. 4 to 6 digits.
       required: true
       example: 4242
       selector:

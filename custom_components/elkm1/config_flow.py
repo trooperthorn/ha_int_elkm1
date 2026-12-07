@@ -25,6 +25,7 @@ from homeassistant.core import callback
 from homeassistant.helpers import selector
 
 from .const import (
+    CONF_ALLOW_STORED_PIN_FOR_ARM,
     CONF_BAUD_RATE,
     CONF_CONNECTION_TYPE,
     CONF_DEVICE_ID,
@@ -38,6 +39,7 @@ from .const import (
     MIN_POLL_INTERVAL,
 )
 from .helpers.transport import validate_serial_port
+from .util import is_valid_user_code
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -48,6 +50,16 @@ _LOGGER = logging.getLogger(__name__)
 _PASSWORD_SELECTOR = selector.TextSelector(
     selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
 )
+
+
+def _normalize_pin(raw_pin: Any) -> str | None:
+    """Return the PIN to store ("" for none), or None when it is malformed."""
+    if raw_pin in (None, ""):
+        return ""
+    pin = str(raw_pin).strip()
+    if not pin:
+        return ""
+    return pin if is_valid_user_code(pin) else None
 
 
 def hostname_from_url(url: str) -> str:
@@ -94,7 +106,9 @@ class Elkm1ConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> ConfigFlowResult:
         """Select one serial port, then probe only that port for an ELK panel."""
         errors: dict[str, str] = {}
-        if user_input is not None:
+        if user_input is not None and _normalize_pin(user_input.get(CONF_PIN)) is None:
+            errors[CONF_PIN] = "invalid_pin"
+        elif user_input is not None:
             port = await self.hass.async_add_executor_job(
                 get_persistent_port_path, str(user_input[CONF_SERIAL_PORT])
             )
@@ -109,12 +123,7 @@ class Elkm1ConfigFlow(ConfigFlow, domain=DOMAIN):
                 device_id = f"serial:{port}"
                 await self.async_set_unique_id(device_id, raise_on_progress=False)
                 self._abort_if_unique_id_configured()
-                raw_pin = user_input.get(CONF_PIN)
-                pin = (
-                    str(raw_pin).strip()
-                    if raw_pin not in (None, "", 0, "0")
-                    else ""
-                )
+                pin = _normalize_pin(user_input.get(CONF_PIN)) or ""
                 self._pending_title = f"Elk-M1 Serial @ {port}"
                 self._pending_data = {
                     CONF_CONNECTION_TYPE: CONNECTION_SERIAL,
@@ -148,11 +157,16 @@ class Elkm1ConfigFlow(ConfigFlow, domain=DOMAIN):
             return self.async_create_entry(
                 title=self._pending_title,
                 data=self._pending_data,
-                options={CONF_POLL_INTERVAL: user_input[CONF_POLL_INTERVAL]},
+                options={
+                    CONF_POLL_INTERVAL: user_input[CONF_POLL_INTERVAL],
+                    CONF_ALLOW_STORED_PIN_FOR_ARM: user_input[
+                        CONF_ALLOW_STORED_PIN_FOR_ARM
+                    ],
+                },
             )
         return self.async_show_form(
             step_id="elkm1_options",
-            data_schema=_options_schema(DEFAULT_POLL_INTERVAL),
+            data_schema=_options_schema(DEFAULT_POLL_INTERVAL, False),
         )
 
     async def async_step_reconfigure(
@@ -162,7 +176,9 @@ class Elkm1ConfigFlow(ConfigFlow, domain=DOMAIN):
         entry = self._get_reconfigure_entry()
         current = entry.data
         errors: dict[str, str] = {}
-        if user_input is not None:
+        if user_input is not None and _normalize_pin(user_input.get(CONF_PIN)) is None:
+            errors[CONF_PIN] = "invalid_pin"
+        elif user_input is not None:
             port = await self.hass.async_add_executor_job(
                 get_persistent_port_path, str(user_input[CONF_SERIAL_PORT])
             )
@@ -179,12 +195,7 @@ class Elkm1ConfigFlow(ConfigFlow, domain=DOMAIN):
                 device_id = f"serial:{port}"
                 await self.async_set_unique_id(device_id)
                 self._abort_if_unique_id_mismatch()
-                raw_pin = user_input.get(CONF_PIN)
-                pin = (
-                    str(raw_pin).strip()
-                    if raw_pin not in (None, "", 0, "0")
-                    else ""
-                )
+                pin = _normalize_pin(user_input.get(CONF_PIN)) or ""
                 return self.async_update_and_abort(
                     entry,
                     unique_id=device_id,
@@ -218,14 +229,17 @@ class Elkm1ConfigFlow(ConfigFlow, domain=DOMAIN):
         )
 
 
-def _options_schema(default: int) -> probatio.Schema:
+def _options_schema(default: int, allow_stored_pin_for_arm: bool) -> probatio.Schema:
     """Return the operational options schema."""
     return probatio.Schema(
         {
             probatio.Optional(CONF_POLL_INTERVAL, default=default): probatio.All(
                 probatio.Coerce(int),
                 probatio.Range(min=MIN_POLL_INTERVAL, max=MAX_POLL_INTERVAL),
-            )
+            ),
+            probatio.Optional(
+                CONF_ALLOW_STORED_PIN_FOR_ARM, default=allow_stored_pin_for_arm
+            ): bool,
         }
     )
 
@@ -236,7 +250,7 @@ class ElkOptionsFlowHandler(OptionsFlow):
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Update fallback polling options."""
+        """Update the polling fallback and the stored-PIN arming option."""
         if user_input is not None:
             return self.async_create_entry(data=user_input)
         return self.async_show_form(
@@ -244,6 +258,11 @@ class ElkOptionsFlowHandler(OptionsFlow):
             data_schema=_options_schema(
                 self.config_entry.options.get(
                     CONF_POLL_INTERVAL, DEFAULT_POLL_INTERVAL
-                )
+                ),
+                bool(
+                    self.config_entry.options.get(
+                        CONF_ALLOW_STORED_PIN_FOR_ARM, False
+                    )
+                ),
             ),
         )
