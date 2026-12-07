@@ -28,7 +28,7 @@ updates:
           - build
           - packaging
           - pyproject-hooks
-  # The app image's base (BUILD_FROM tag and digest, bumped together).
+  # The app image's base: the literal FROM tag and digest, bumped together.
   - package-ecosystem: docker
     directory: /elk_programmer_app
     schedule:
