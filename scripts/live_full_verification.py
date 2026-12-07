@@ -39,8 +39,8 @@ Risk levels, and why:
              docs/decisions.md, not tested here.
 
 Prerequisites (same as scripts/live_debug_check.py):
-    pip install --user homeassistant==2026.11.0
-    pip install --user --no-deps pytest-homeassistant==2026.11.0
+    pip install --user homeassistant==2026.12.0
+    pip install --user --no-deps pytest-homeassistant==2026.12.0
 
 Usage:
     python scripts/live_full_verification.py --list      # see the catalog, no connection made

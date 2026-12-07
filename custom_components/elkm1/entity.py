@@ -18,14 +18,20 @@ from .coordinator import ElkDataUpdateCoordinator
 def create_elk_system_device_info(
     config_entry: ConfigEntry, sw_version: str | None = None
 ) -> DeviceInfo:
-    """Create standard device info for Elk-M1 system components."""
-    return DeviceInfo(
+    """Create standard device info for Elk-M1 system components.
+
+    An unknown panel version stays unset, so the registry keeps the version it
+    has instead of clearing it.
+    """
+    device_info = DeviceInfo(
         identifiers={(DOMAIN, config_entry.entry_id)},
         name="Elk-M1",
         manufacturer=MANUFACTURER,
         model=MODEL,
-        sw_version=sw_version,
     )
+    if sw_version is not None:
+        device_info.sw_version = sw_version
+    return device_info
 
 
 class ElkEntity(CoordinatorEntity[ElkDataUpdateCoordinator], Entity):

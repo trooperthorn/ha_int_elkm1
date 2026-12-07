@@ -9,7 +9,7 @@ from homeassistant.components.binary_sensor import BinarySensorEntity
 from homeassistant.components.binary_sensor.const import BinarySensorDeviceClass
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EntityCategory
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .coordinator import ElkDataUpdateCoordinator
@@ -269,6 +269,16 @@ class ElkRemoteProgrammingBinarySensor(ElkEntity, BinarySensorEntity):
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
         self.async_on_remove(self._tracker.async_add_listener(self.async_write_ha_state))
+
+    @callback
+    @override
+    def async_entity_id_changed(self, old_entity_id: str) -> None:
+        """Apply an entity_id change in place.
+
+        The tracker listener writes this entity's state and is not keyed on the
+        entity_id, so nothing needs re-keying.
+        """
+        super().async_entity_id_changed(old_entity_id)
 
     @property
     @override

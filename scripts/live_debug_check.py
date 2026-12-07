@@ -20,8 +20,8 @@ bypass/write command.
 Prerequisites (native Windows works directly against a COM port; on Linux/
 WSL the serial device must actually be attached to that environment):
 
-    pip install --user homeassistant==2026.11.0
-    pip install --user --no-deps pytest-homeassistant==2026.11.0
+    pip install --user homeassistant==2026.12.0
+    pip install --user --no-deps pytest-homeassistant==2026.12.0
 
 The harness package is pulled in `--no-deps` deliberately: its pytest plugin
 (`plugins.py`) imports `fcntl` and only runs on Linux/WSL (see the

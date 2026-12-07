@@ -262,7 +262,7 @@ def test_arm_request_switch_device_info_includes_panel_version():
 
     info = switch.device_info
 
-    assert info["sw_version"] == "5.20"
+    assert info.sw_version == "5.20"
 
 
 async def test_setup_entry_creates_arm_switch_and_dynamic_output_thermostat_entities(
