@@ -14,15 +14,17 @@ Assistant test harness is `pytest-homeassistant`, published from
 pins the exact core release it was cut from, so the harness pin in
 `requirements-dev.txt` and the `homeassistant` pin in `requirements-core.txt`
 carry the same version and are bumped together. The core pin is still
-installed second from its own file, and the CI job asserts the installed core
-version as a literal, so a harness bump that silently moves the core is
-caught. `pytest.ini` passes `-p no:respx`: core aliases `httpx` to `httpx2`
-when `homeassistant` is first imported and refuses to if `httpx` is already
-loaded, which the separate respx pytest plugin would do. The harness's own
-HTTP mocks still use respx. The harness enables custom integrations by
-default, so `tests/conftest.py` needs no `pytest_plugins` line or
-`enable_custom_integrations` wrapper. The harness imports `fcntl`, so on
-Windows the suite runs under WSL.
+installed second from its own file, and the CI job checks the installed core
+version against a literal, so a harness bump that silently moves the core is
+caught. The same step fails on Python older than 3.14.2, which core 2026.12
+requires (`REQUIRED_PYTHON_VER` in `homeassistant/const.py`) and the harness
+requires too (`requires-python` in its `pyproject.toml`). `pytest.ini` passes
+`-p no:respx`: core aliases `httpx` to `httpx2` when `homeassistant` is first
+imported and refuses to if `httpx` is already loaded, which the separate respx
+pytest plugin would do. The harness's own HTTP mocks still use respx. The
+harness enables custom integrations by default, so `tests/conftest.py` needs
+no `pytest_plugins` line or `enable_custom_integrations` wrapper. The harness
+imports `fcntl`, so on Windows the suite runs under WSL.
 
 ## Live hardware debug check
 

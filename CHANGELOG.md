@@ -56,6 +56,11 @@ All notable changes to this project will be documented in this file.
   longer keep the token. Prepare-release treats only a 404 as "no release".
   Dependabot also watches the app's base image.
 
+### Changed
+
+- Home Assistant 2026.12.0 is the minimum version. The test suite runs on
+  `pytest-homeassistant` 2026.12.0 and core 2026.12.0, on Python 3.14.2 or later.
+
 ## [2026.09.02.1]
 
 Safety hardening against the manufacturer-published ELK-M1 RS-232 ASCII Protocol v1.90.

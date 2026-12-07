@@ -2,7 +2,7 @@
 
 ![GitHub Release](https://img.shields.io/github/v/release/trooperthorn/ha_int_elkm1?style=for-the-badge)
 ![HACS](https://img.shields.io/badge/HACS-Custom-orange.svg?style=for-the-badge)
-![Home Assistant](https://img.shields.io/badge/Home_Assistant-2026.8.3-blue.svg?style=for-the-badge)
+![Home Assistant](https://img.shields.io/badge/Home_Assistant-2026.12.0-blue.svg?style=for-the-badge)
 
 A Home Assistant custom integration for **Elk-M1 Gold** and **M1EZ8** security/automation
 control panels, connected over a direct serial/USB cable.
@@ -69,7 +69,7 @@ entry) is a fallback for panels that have broadcasts disabled, not the primary d
 
 ## Requirements
 
-* Home Assistant 2026.8.3 on Python 3.14.2 or newer.
+* Home Assistant 2026.12.0 or newer, which runs on Python 3.14.2 or newer.
 * An Elk-M1 Security Panel connected via a direct serial/USB cable to the panel's own
   DB-9 port.
 
