@@ -1,5 +1,25 @@
 # Decisions
 
+## 2026-12-07, the manifest lists `serial` as its only connectivity
+
+Core 2026.12 manifests can declare `categories` (developer blog 2026-10-20) and
+`connectivity` (developer blog 2026-12-03), and the Marketplace shows both. The categories
+copy core's `elkm1` manifest: `security_safety.alarm_systems` for the panel, and
+`hubs_protocols.smart_home_hubs` for the outputs, lights, thermostats and tasks it drives.
+Connectivity follows "How to choose" in the contributors docs
+(`core/integrations/connectivity.mdx`), which asks for every way the integration reaches
+its devices. This integration reaches one device, the panel, over RS-232 through a serial
+or USB-serial cable: `helpers/elk/util.py` accepts only `serial://` URLs, and the setup
+flow asks only for a port. The value is `serial`.
+
+Rejected: `network`, which core's manifest lists for the M1XEP path. This repository
+removed that path on 2026-09-05 (see "network/M1XEP connectivity removed entirely"), so
+the value would advertise a connection the integration cannot make. Also rejected: `x10`
+and `insteon`, under the docs' rule that a bridge lists the protocol of the devices behind
+it. The panel drives its powerline lighting itself, the integration sends the same `pc`
+command whatever sits behind the panel and cannot tell which, and core's manifest lists
+neither.
+
 ## 2026-12-06, an unanswered status refresh is unreachable; a partly answered one is an error
 
 Core 2026.12 adds `UpdateFailedUnreachable`, which the coordinator logs once at info level

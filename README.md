@@ -1,8 +1,9 @@
 # Elk-M1 Control for Home Assistant
 
+<!-- ha-marketplace:exclude-start -->
 ![GitHub Release](https://img.shields.io/github/v/release/trooperthorn/ha_int_elkm1?style=for-the-badge)
-![HACS](https://img.shields.io/badge/HACS-Custom-orange.svg?style=for-the-badge)
 ![Home Assistant](https://img.shields.io/badge/Home_Assistant-2026.12.0-blue.svg?style=for-the-badge)
+<!-- ha-marketplace:exclude-end -->
 
 A Home Assistant custom integration for **Elk-M1 Gold** and **M1EZ8** security/automation
 control panels, connected over a direct serial/USB cable.
@@ -79,16 +80,25 @@ versions.
 
 ## Installation
 
-### HACS (recommended)
-1. Open **HACS** in Home Assistant.
-2. Click the three dots in the top right corner and select **Custom repositories**.
-3. Add this repository's URL, category **Integration**.
-4. Search for **Elk-M1 Security**, click **Download**, then restart Home Assistant.
+<!-- ha-marketplace:exclude-start -->
+### Marketplace
+
+[![Open your Home Assistant instance and open a repository in the Marketplace.](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=trooperthorn&repository=ha_int_elkm1&category=integration)
+
+1. Open the link above. If the Marketplace (**Settings > Marketplace**) does not list this
+   repository yet, it offers to add it as a custom repository, which needs a GitHub
+   connection.
+2. Install **Elk-M1 Security**. If an `elkm1` integration, this one or the built-in one,
+   was already loaded, a repair asks you to restart Home Assistant.
+
+The Marketplace replaces HACS from Home Assistant 2026.11, which blocks the HACS custom
+integration, so HACS cannot install this release.
 
 ### Manual
 1. Download the latest release from this repository.
 2. Copy `custom_components/elkm1` into your Home Assistant `custom_components` directory.
 3. Restart Home Assistant.
+<!-- ha-marketplace:exclude-end -->
 
 ### Setup
 1. In Home Assistant, go to **Settings > Devices & Services > Add Integration** and
@@ -193,8 +203,8 @@ Entity-level, targeting specific entities:
 **Settings > Devices & Services > Elk-M1 > ...(menu) > Delete** removes the config
 entry, its entities, and its device registry entries; nothing is left behind on the
 panel itself (this integration never writes persistent configuration to the panel). If
-installed via HACS, remove it from HACS afterward to stop tracking updates; a manual
-install can be removed by deleting `custom_components/elkm1` and restarting.
+installed from the Marketplace, uninstall it there afterward to stop tracking updates; a
+manual install can be removed by deleting `custom_components/elkm1` and restarting.
 
 ## Troubleshooting
 

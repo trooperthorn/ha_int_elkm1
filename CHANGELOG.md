@@ -70,6 +70,10 @@ All notable changes to this project will be documented in this file.
   error. A refresh the panel answered only in part, or one refused while ElkRP holds the
   panel, is still logged as an error. These refresh errors and the missing serial port
   check now have translated messages.
+- The manifest declares its Marketplace categories (alarm systems, smart home hubs) and
+  its connectivity (`serial`). The README installs through the Marketplace instead of
+  HACS, which Home Assistant blocks from 2026.11, and hides its GitHub-only badges and
+  install steps from the Marketplace page.
 
 ## [2026.09.02.1]
 

@@ -81,6 +81,82 @@ those dependencies is in the backlog. Verification of the attestations at
 build time on the host is also not done; the checksum file is trusted over
 TLS from GitHub, which is the same trust the git path had.
 
+## Capabilities and multicast, reviewed for Supervisor 2026.12
+
+Reviewed on 2026-12-07 against two Supervisor changes announced on the
+developer blog: apps lose four default Linux capabilities (2026-11-06), and
+the multicast plugin is deprecated (2026-11-17). Result: no change to
+`config.yaml`. The app needs none of the four capabilities, so nothing goes
+into `privileged:`, and it neither discovers nor announces anything on the
+LAN, so `host_network` stays off.
+
+### Capabilities
+
+Supervisor 2026.12 stops granting `NET_RAW`, `MKNOD`, `AUDIT_WRITE` and
+`SETFCAP` to app containers on new installations; existing installations
+keep the old set until Supervisor 2027.05 at the latest. A capability is
+only restored by listing it in `privileged:`.
+
+| Capability | Needed | Evidence |
+| --- | --- | --- |
+| `NET_RAW` | no | The service opens TCP stream sockets only. uvicorn listens on `0.0.0.0:8099` for ingress (`run.sh` line 43). `hass.py` reaches core through the Supervisor proxy over HTTP and WebSocket (lines 27, 28 and 111), and `web/app.py` asks the Supervisor to stop the app (line 254). A network panel session opens a TCP connection with `asyncio.open_connection` (`protocol/session.py` lines 71 to 75), and a serial session opens the device node through serialx (lines 102 to 108). Nothing in `src/elk_programmer` opens a raw or packet socket or sends ICMP. |
+| `MKNOD` | no | `uart: true` has the Supervisor map the serial device nodes in; the app creates none. |
+| `AUDIT_WRITE` | no | Nothing in the app's start path (`run.sh`, then the service) runs `sshd` or uses PAM; the Dockerfile adds only `python3` and `py3-pip` to the base image. |
+| `SETFCAP` | no | Every package is installed when the image is built (`Dockerfile` lines 35 to 66), and nothing installs a package or sets a file capability at run time. |
+
+The AppArmor profile already denies every capability (`apparmor.txt`
+line 10, `deny capability,`), so while the profile is loaded none of the four
+is usable whatever the container's bounding set holds. The Supervisor change
+takes away nothing the profile allows.
+
+### Multicast
+
+Supervisor 2026.12 no longer installs the multicast plugin on new
+installations, and Supervisor 2027.02 disables it on every installation. The
+plugin copies IPv4 mDNS from the LAN onto the internal `hassio` network, which
+matters only to an app that listens for mDNS itself. This app does not: it
+has no `ports` and no `host_network`, it is reached only through ingress, it
+reaches core through the Supervisor proxy, and it reaches the panel through a
+serial device or the `host` and `port` options. The post states that `.local`
+names resolve through the DNS plugin, not the multicast plugin.
+
+### Not verified
+
+This is a reading of the code and configuration; the app has not run with
+the new defaults. To check on the live install, which needs Supervisor
+2026.09.3 or newer and `ha` CLI 5.1.0 or newer:
+
+1. The two feature flags apply to the whole installation. Every app whose
+   container is created while they are on, by a restart or an update, gets
+   the reduced set, not only this one.
+2. Turn both on:
+   `ha supervisor options --feature-flag app_drop_net_raw=true --feature-flag app_reduced_capabilities=true`
+3. Restart the Elk Programmer app; the restart recreates the container,
+   which is when capabilities are fixed. Open it from the sidebar and run a
+   read-only session over the connection in use.
+4. Look for `Operation not permitted` in the app log, and for AppArmor
+   denials naming `elk_programmer` in the host log (`ha host logs`).
+5. Optional, with a shell inside the app's container:
+   `grep CapBnd /proc/self/status` prints `00000000000405fb` with both flags
+   on (Docker's default is `00000000a80425fb`).
+6. To go back, set both flags to `false` with the same command and restart
+   the app. `ha supervisor info` shows the flags. A backup restored onto a new
+   installation does not carry the flags and runs with the new defaults.
+
+For multicast, with Supervisor 2026.10.0 or newer and `ha` 5.6.0 or newer:
+`ha multicast options --enabled=false`, run a session as in step 3, then
+`ha multicast options --enabled` to restore it. Disabling removes the plugin's
+container and image; enabling pulls the image again.
+
+A host name in the `host` option is a separate open question: the profile
+allows `network tcp,` only, and a DNS lookup normally uses UDP, so a name may
+not resolve while the profile is enforced. An IP address avoids it.
+
+Revisit when Supervisor applies the reduced set to every installation
+(2027.05 at the latest), when the multicast plugin is disabled everywhere
+(Supervisor 2027.02), or if the app gains raw sockets, discovery, or a run
+time package install.
+
 ## What is not implemented on purpose
 
 - The secure-network login variant appends 16 bytes of AES ciphertext under
