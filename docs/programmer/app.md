@@ -27,12 +27,12 @@ when needed and stopped when done.
 | 2 | No `ports` mapping and no `host_network`; the only way in is ingress | Supervisor | enforced |
 | 3 | Only the Home Assistant host can reach the M1XEP's ports | the network firewall, outside this design | operator's responsibility |
 | 4 | Ingress requires a Home Assistant login; the sidebar entry is admin-only (`panel_admin: true`) | Supervisor and core | enforced for the login; whether a non-admin who knows the ingress URL is refused is unverified, so layer 5 does not rely on it |
-| 5 | Allow-list of Home Assistant user ids, checked on every request against the `X-Remote-User-Id` header the Supervisor adds under ingress | this service | enforced |
-| 6 | The app passphrase, required to read anything. Argon2-class hash (scrypt from the standard library) stored under `/data`, never in `options.json`, never in a backup of the options | this service | enforced |
+| 5 | Allow-list of Home Assistant user ids, checked on every request against the `X-Remote-User-Id` header the Supervisor adds under ingress. The header is believed only on connections whose TCP peer is the Supervisor's ingress proxy (172.30.32.2); any other container on the `hassio` network can reach port 8099 and set the header itself, so its requests are refused with 403 and not audited. The service runs without proxy-header rewriting so the peer address cannot be forged | this service | enforced |
+| 6 | The app passphrase, required to read anything. Memory-hard hash (scrypt from the standard library) stored under `/data`, never in `options.json`, never in a backup of the options | this service | enforced |
 | 7 | Step-up for writes: the passphrase again, then the panel's RP access code to open the session. The RP code is used for one login frame and discarded | this service and the panel | enforced |
-| 8 | Every write shows the exact frame and requires confirmation; before a write the panel's CRC for the record must equal the CRC of the copy received in this session | this service, using the panel's own CRC command | enforced |
+| 8 | Every write shows the exact frame and requires confirmation; before a write the panel's CRC for the record must equal the CRC of the copy received in this session. The session keeps the CRC of every record it reads or receives; a write of a record not read in this session, or one whose panel CRC no longer matches, is refused with 409 and audited as `record_send_refused`. After a write the written copy becomes the reference | this service, using the panel's own CRC command | enforced |
 | 9 | Anti-takeover, the installer code, defaulting, flash mode, and firmware commands are not exposed | this service | enforced by omission |
-| 10 | Hash-chained audit log under `/data` with the Home Assistant user id from the ingress header, every session event, every frame written | this service | enforced (tamper-evident, not tamper-proof) |
+| 10 | Hash-chained audit log under `/data` with the Home Assistant user id from the ingress header, every session event, every frame written (code-bearing frames as header and SHA-256 only) | this service | enforced (tamper-evident, not tamper-proof) |
 | 11 | The integration records the session: a binary sensor, two events, and a claim service the app calls so the session is attributed to the app and the user | `ha_int_elkm1` | advisory (anyone who can call the service can claim to be the app) |
 
 What none of this defends against: root on the Home Assistant host. Anything
@@ -42,21 +42,32 @@ which is where per-person attribution comes from.
 
 ## The passphrase
 
-- No default. Until a passphrase is set the service answers every request
-  except the setup call with 403, and setup itself requires an allow-listed
-  user. The setup call is refused once a hash exists.
-- Hash: `hashlib.scrypt` with n=2^15, r=8, p=1, a 16-byte random salt, stored
-  as JSON in `/data/passphrase.json` with mode 0600.
+- No default. A user not on the allow-list gets 403 for every request. An
+  allow-listed user gets 401 for every API call until logged in, so until a
+  passphrase is set only the setup call (and the status and version calls)
+  succeed. The setup call is refused once a hash exists.
+- Hash: `hashlib.scrypt` with n=2^14, r=8, p=1 (16 MiB, under OpenSSL's
+  32 MiB default cap), a 16-byte random salt, stored as JSON in
+  `/data/passphrase.json`. The file is created with mode 0600 in the same
+  call that creates it (`O_CREAT|O_EXCL`), then renamed into place.
+- Length: 12 to 256 characters. Longer input is refused before hashing.
 - Sessions: a random 32-byte token in an `HttpOnly`, `SameSite=Strict`
   cookie, bound to the ingress user id that logged in, expiring after 15
-  minutes without a request. A token presented with a different user id is
+  minutes without a request and 8 hours after login however active. The
+  page's background polls (`/api/panel/status`, `/api/auth/status`) do not
+  count as activity, so an open tab nobody uses still lets the session and
+  the app's idle stop expire. A token presented with a different user id is
   refused and logged.
 - Step-up: enabling writes re-checks the passphrase and marks the session
   write-capable for 15 minutes. Write endpoints refuse sessions without it.
-- Lockout: after five failures the service refuses passphrase checks for 15
-  minutes and logs the source user id. Failures are also delayed by one
-  second each so a script cannot race the counter.
-- Rotation: requires the current passphrase. Recovery: none from inside Home
+- Lockout: after five failures by one user the service refuses that user's
+  passphrase checks for 15 minutes and logs the user id; other users are not
+  affected. Twenty failures across all users lock everyone out for 15
+  minutes. The check, the hash comparison, and the count run under one lock,
+  and each failure is delayed by one second, so concurrent requests cannot
+  race the counter.
+- Rotation: requires the current passphrase, and ends every session and
+  write grant, the rotating one included. Recovery: none from inside Home
   Assistant; delete `/data/passphrase.json` from the host console, which
   requires host access and leaves a visible gap in the audit chain.
 
@@ -66,10 +77,49 @@ which is where per-person attribution comes from.
 name, event, details, the SHA-256 of the previous line, and the SHA-256 of
 this line's content plus the previous hash. The first line hashes over an
 empty previous value. A verifier walks the chain and reports the first break.
-Events: setup, login, login_failed, lockout, logout, step_up, panel_connect,
-panel_disconnect, receive_started, receive_finished, record_read, record_sent
-(with the frame in hex), record_verify, idle_stop. The RP access code and
-the login frame are never written to the log or the trace.
+Events: setup, login, login_failed, lockout, logout, rotate, step_up,
+panel_connect, panel_login_failed, panel_disconnect, panel_lost,
+receive_started, receive_finished, record_read, record_sent,
+record_send_refused, record_send_failed, record_verify, idle_stop.
+`record_sent` carries the frame in hex, except for the `user` and `global`
+tables, which hold user codes and the installer code: for those it carries
+the four-byte message header and the SHA-256 of the payload, enough to show
+which record was written and to match it against a known copy without
+putting a PIN in the log or in HA SOC. The RP access code is never written
+to the log; the trace pane and the trace API show the login frame with its
+digits replaced by `?`.
+
+Records are appended under a lock, so concurrent requests cannot both chain
+to the same previous hash. The chain check behind the status page is cached
+against the file's size and modification time and redone whenever the file
+changes.
+
+## Web surface
+
+- Content Security Policy on every response: scripts and styles only from
+  the service itself (no inline script), no framing by other origins, no
+  plugins. The page loads no third-party fonts or scripts.
+- `/docs`, `/redoc`, and `/openapi.json` are disabled.
+- Standalone mode answers only `Host: 127.0.0.1` or `localhost`
+  (`ELK_PROGRAMMER_ALLOWED_HOSTS` to change), which defeats DNS rebinding
+  against the localhost bind. Under ingress the Host is whatever name the
+  user reaches Home Assistant by, so the default there is any host and the
+  ingress source check of layer 5 is the control.
+- The trace WebSocket refuses a browser `Origin` that is not the request's
+  own host (or `X-Forwarded-Host`), in both modes; extra origins can be
+  listed in `ELK_PROGRAMMER_ALLOWED_ORIGINS`.
+- Every request body is a typed model: connection settings are a
+  `Literal` method, integer port and baud, and bounded strings, both from
+  the API and from account files; table names must be known tables and
+  record numbers must be in range. Every value the page inserts as HTML is
+  escaped.
+- In app mode with `read_only` on, a connect request's host, port, serial
+  device, and baud are ignored and the app's own options are used.
+- A connect that fails for any reason closes the transport, re-enables the
+  integration, and ends the claim; connects and disconnects are serialised.
+  Opening the TCP connection and each WebSocket reply from core time out
+  after 10 seconds. A keepalive failure drops the session and hands the
+  panel back the same way.
 
 ## Audit forwarding to HA SOC
 
@@ -160,12 +210,17 @@ a custom `apparmor.txt`, `map: []`, `uart: true`, no `ports`, no
 `idle_minutes`, `read_only`.
 Nothing secret is an option. With ingress and a custom AppArmor profile the
 Supervisor's rating is the maximum; the more important property is that every
-grant it omits is one it does not need.
+grant it omits is one it does not need. The AppArmor profile has no blanket
+`file,` rule: it lists the paths the container reads, executes, and writes,
+and denies every capability.
 
 ## Unverified
 
 - The network path (an M1XEP's non-secure port) is unverified and now
   secondary; the production panel is on serial.
+- The narrowed AppArmor profile (explicit paths, `deny capability`) has not
+  yet been started under a Supervisor; check the app starts and the log
+  shows no AppArmor denials before relying on it.
 - Whether ingress refuses a non-admin user who knows the URL. Layer 5 makes
   this moot for access control; it still matters for the sidebar UX.
 - The RP-connected reply timing over the network: whether the integration's

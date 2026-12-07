@@ -15,12 +15,12 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import os
 import secrets
 from pathlib import Path
 from typing import Any
 
 from .hass import HomeAssistant, HomeAssistantError
+from .security import write_secret_file
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -42,6 +42,11 @@ class SocPusher:
         self._loop: asyncio.AbstractEventLoop | None = None
         self.last_seq = 0
         self.last_error: str | None = None
+        # Byte offset in the audit file just past line ``_pos_seq``, a line HA SOC
+        # has acknowledged; the next read starts there instead of at line one.
+        self._pos = 0
+        self._pos_seq = 0
+        self._secret: str | None = None
         self._load()
 
     def _load(self) -> None:
@@ -56,22 +61,40 @@ class SocPusher:
         self._state_path.write_text(json.dumps({"last_seq": self.last_seq}), encoding="utf-8")
 
     def secret(self) -> str:
-        if self._secret_path.is_file():
-            return self._secret_path.read_text(encoding="utf-8").strip()
-        value = secrets.token_hex(SECRET_BYTES)
-        self._secret_path.parent.mkdir(parents=True, exist_ok=True)
-        self._secret_path.write_text(value, encoding="utf-8")
-        os.chmod(self._secret_path, 0o600)
-        return value
+        if self._secret is not None:
+            return self._secret
+        if not self._secret_path.is_file():
+            write_secret_file(self._secret_path, secrets.token_hex(SECRET_BYTES))
+        self._secret = self._secret_path.read_text(encoding="utf-8").strip()
+        return self._secret
 
     def _pending(self) -> list[dict[str, Any]]:
-        """Records after ``last_seq`` with their line numbers as ``seq``."""
+        """Records after ``last_seq`` with their line numbers as ``seq``.
+
+        Reading resumes from the remembered byte offset of the last
+        acknowledged line, so each push costs only the new lines rather than
+        a re-read of the whole log. The offset is dropped and the file read
+        from the start when HA SOC moves its head backwards (a gap) or the
+        file is shorter than the offset.
+        """
         if not self._audit_path.is_file():
             return []
+        if self._pos_seq > self.last_seq or self._audit_path.stat().st_size < self._pos:
+            self._pos = self._pos_seq = 0
         out: list[dict[str, Any]] = []
-        with self._audit_path.open("r", encoding="utf-8") as fh:
-            for seq, line in enumerate(fh, start=1):
-                if seq <= self.last_seq or not line.strip():
+        with self._audit_path.open("rb") as fh:
+            fh.seek(self._pos)
+            seq = self._pos_seq
+            while True:
+                raw = fh.readline()
+                if not raw.endswith(b"\n"):
+                    break  # end of file, or a line still being written
+                seq += 1
+                if seq <= self.last_seq:
+                    self._pos, self._pos_seq = fh.tell(), seq
+                    continue
+                line = raw.decode("utf-8")
+                if not line.strip():
                     continue
                 entry = json.loads(line)
                 out.append(

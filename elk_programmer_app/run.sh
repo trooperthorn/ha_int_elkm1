@@ -37,4 +37,7 @@ if [ "${ELK_PROGRAMMER_CONNECTION}" = "serial" ] && [ -z "${ELK_PROGRAMMER_SERIA
 fi
 
 bashio::log.info "Elk Programmer starting on ingress port 8099 (connection=${ELK_PROGRAMMER_CONNECTION}, read_only=${ELK_PROGRAMMER_READ_ONLY}, idle stop after ${ELK_PROGRAMMER_IDLE_MINUTES} min)"
-exec /opt/elk/bin/python -m uvicorn elk_programmer.web.app:app --host 0.0.0.0 --port 8099 --proxy-headers
+# No --proxy-headers: the service trusts identity headers only from the
+# ingress proxy's own address, so the peer address must never be rewritten
+# from X-Forwarded-For (docs/decisions.md, ingress source check).
+exec /opt/elk/bin/python -m uvicorn elk_programmer.web.app:app --host 0.0.0.0 --port 8099 --no-proxy-headers

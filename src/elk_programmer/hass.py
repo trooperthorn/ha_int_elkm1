@@ -13,6 +13,7 @@ Supervisor's core proxy with the Supervisor token.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from pathlib import Path
@@ -26,6 +27,8 @@ _LOGGER = logging.getLogger(__name__)
 SUPERVISOR_HTTP = "http://supervisor"
 SUPERVISOR_WS = "ws://supervisor/core/websocket"
 DISABLED_BY_USER = "user"
+# Each WebSocket reply from core must arrive within this many seconds.
+WS_RECV_TIMEOUT = 10.0
 
 
 class HomeAssistantError(Exception):
@@ -93,12 +96,24 @@ class HomeAssistant:
 
     async def set_entry_disabled(self, entry_id: str, disabled: bool) -> bool:
         """Disable or enable one entry; return whether core requires a restart."""
+        try:
+            return await self._set_entry_disabled(entry_id, disabled)
+        except TimeoutError as err:
+            raise HomeAssistantError(f"core did not answer in time for entry {entry_id}") from err
+
+    async def _set_entry_disabled(self, entry_id: str, disabled: bool) -> bool:
+        async def recv(ws: Any) -> dict[str, Any]:
+            data = json.loads(await asyncio.wait_for(ws.recv(), WS_RECV_TIMEOUT))
+            if not isinstance(data, dict):
+                raise HomeAssistantError("unexpected WebSocket message from core")
+            return data
+
         async with websockets.connect(self._ws_url, open_timeout=15) as ws:
-            first = json.loads(await ws.recv())
+            first = await recv(ws)
             if first.get("type") != "auth_required":
                 raise HomeAssistantError("core did not ask for authentication")
             await ws.send(json.dumps({"type": "auth", "access_token": self._token}))
-            auth = json.loads(await ws.recv())
+            auth = await recv(ws)
             if auth.get("type") != "auth_ok":
                 raise HomeAssistantError("core refused the Supervisor token")
             await ws.send(
@@ -111,7 +126,7 @@ class HomeAssistant:
                     }
                 )
             )
-            reply = json.loads(await ws.recv())
+            reply = await recv(ws)
         if not reply.get("success"):
             error = reply.get("error", {})
             raise HomeAssistantError(

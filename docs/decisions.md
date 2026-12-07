@@ -1,5 +1,26 @@
 # Decisions
 
+## 2026-12-04: The programmer app trusts identity headers only from the ingress proxy
+
+The app's allow-list read `X-Remote-User-Id` from any request. The header is
+added by the Supervisor's ingress proxy, but port 8099 is reachable by every
+container on the `hassio` network, and any of them could send the header
+with an allow-listed id: race the passphrase setup, drive another user's
+lockout, or guess the passphrase as that user. In app mode the service now
+serves a request, HTTP or WebSocket, only when its TCP peer is
+`172.30.32.2`, the Supervisor's fixed ingress address
+(`elk_programmer.security.INGRESS_PROXY`); anything else gets 403 and is not
+audited, so the refusals cannot be used to fill the log. The peer must be the
+real socket address, so uvicorn runs with `--no-proxy-headers` and
+`main()` with `proxy_headers=False`; with proxy headers on, a forwarded
+`X-Forwarded-For` from a trusted address would replace it.
+
+Rejected: a shared secret between the Supervisor and the app (ingress offers
+none), and checking `X-Ingress-Path` (any client can send that header too).
+The fixed address is the Supervisor's documented ingress source; if it ever
+moves, the app refuses everything rather than trusting a forged header,
+which is the safe failure.
+
 ## 2026-11-23: Test harness is `pytest-homeassistant`, tracking core 2026.11.0
 
 Core 2026.11 requires `httpx2` and aliases `httpx` to it on first import of

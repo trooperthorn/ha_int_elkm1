@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from elk_programmer.protocol import messages as m
-from elk_programmer.protocol.framing import Decoder, Event, Kind, crc16, encode_frame
+from elk_programmer.protocol.framing import DLE, STX, Decoder, Event, Kind, crc16, encode_frame
 
 
 def test_crc_matches_elkrp_keepalive_and_disconnect() -> None:
@@ -68,3 +68,16 @@ def test_parse_login_reply() -> None:
     assert r.firmware == "5.3.18" and r.serial_number == "00AB" and r.hardware == "2.1"
     assert r.minimum_rp_version == "2.0.41" and r.status == 0 and not r.in_bootloader
     assert m.is_panel_disconnect(bytes.fromhex("7F0100A5"))
+
+
+def test_decoder_drops_an_oversized_body_and_recovers() -> None:
+    """A stream that never ends a frame cannot grow the decoder's buffer without bound."""
+    from elk_programmer.protocol.framing import MAX_BODY
+
+    d = Decoder()
+    events = d.feed(bytes([DLE, STX]) + bytes([0x41]) * (MAX_BODY + 10))
+    assert [e.kind for e in events] == [Kind.OVERSIZE]
+    assert len(d._body) <= MAX_BODY
+    # The next well-formed frame still decodes.
+    body = bytes([0x03, 0, 0, 1])
+    assert d.feed(encode_frame(body)) == [Event(Kind.MESSAGE, body)]
