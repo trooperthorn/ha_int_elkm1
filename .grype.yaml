@@ -1,76 +1,43 @@
 # Grype configuration for the app image vulnerability scan (security.yml).
 # Only list findings that come from the upstream base image with no fix
 # available yet. Remove each entry as soon as apk upgrade picks up a fix.
+#
+# Every entry names one CVE and one package (no blanket or package-wide
+# ignores), carries a `reason`, and has a revisit date in that reason. On or
+# after the revisit date, check https://secdb.alpinelinux.org/v3.24/main.json:
+# if the CVE is listed under the package's origin, delete the entry; if not,
+# move the date forward. Last reviewed 2026-12-04. All ten openssl
+# (libcrypto3/libssl3) entries are gone: CVE-2026-121482 and CVE-2026-124709
+# are fixed in the secdb, and with the openssl that apk upgrade now installs
+# the scan reports no openssl finding for CVE-2026-107494, CVE-2026-107493 or
+# CVE-2026-84786 either.
 ignore:
   # Alpine sqlite-libs 3.53.4-r0 High CVEs, no fixed apk published as of
-  # 2026-11-19; the Dockerfile already runs apk upgrade. Remove these entries
-  # once Alpine ships a fixed sqlite-libs and the scan no longer reports them.
+  # 2026-12-04 (none listed under sqlite in the 3.24 secdb).
   - vulnerability: CVE-2026-119586
+    reason: "Alpine sqlite-libs, no fixed apk in the 3.24 secdb as of 2026-12-04; apk upgrade picks up the fix. Revisit by 2027-01-04."
     package:
       name: sqlite-libs
       type: apk
   - vulnerability: CVE-2026-119379
+    reason: "Alpine sqlite-libs, no fixed apk in the 3.24 secdb as of 2026-12-04; apk upgrade picks up the fix. Revisit by 2027-01-04."
     package:
       name: sqlite-libs
       type: apk
   - vulnerability: CVE-2026-119374
+    reason: "Alpine sqlite-libs, no fixed apk in the 3.24 secdb as of 2026-12-04; apk upgrade picks up the fix. Revisit by 2027-01-04."
     package:
       name: sqlite-libs
       type: apk
   - vulnerability: CVE-2026-119373
+    reason: "Alpine sqlite-libs, no fixed apk in the 3.24 secdb as of 2026-12-04; apk upgrade picks up the fix. Revisit by 2027-01-04."
     package:
       name: sqlite-libs
       type: apk
-  # Alpine python3 3.14.10-r1 High CVE-2026-119170, no fixed apk published as
-  # of 2026-11-19; the Dockerfile already runs apk upgrade. Remove this entry
-  # once Alpine ships a fixed python3 and the scan no longer reports it.
+  # Alpine python3 3.14.10-r1 High CVE, no fixed apk published as of
+  # 2026-12-04 (not listed under python3 in the 3.24 secdb).
   - vulnerability: CVE-2026-119170
+    reason: "Alpine python3, no fixed apk in the 3.24 secdb as of 2026-12-04; apk upgrade picks up the fix. Revisit by 2027-01-04."
     package:
       name: python3
-      type: apk
-  # Alpine openssl 3.5.9-r1 (libcrypto3, libssl3) High CVEs, no fixed apk
-  # published as of 2026-11-22: 3.5.9-r1 is the newest openssl in the Alpine
-  # 3.24 secdb and none of these ids is listed there; the Dockerfile already
-  # runs apk upgrade. Remove these entries once
-  # https://secdb.alpinelinux.org/v3.24/main.json lists them under openssl and
-  # the scan no longer reports them.
-  - vulnerability: CVE-2026-124709
-    package:
-      name: libcrypto3
-      type: apk
-  - vulnerability: CVE-2026-124709
-    package:
-      name: libssl3
-      type: apk
-  - vulnerability: CVE-2026-121482
-    package:
-      name: libcrypto3
-      type: apk
-  - vulnerability: CVE-2026-121482
-    package:
-      name: libssl3
-      type: apk
-  - vulnerability: CVE-2026-107494
-    package:
-      name: libcrypto3
-      type: apk
-  - vulnerability: CVE-2026-107494
-    package:
-      name: libssl3
-      type: apk
-  - vulnerability: CVE-2026-107493
-    package:
-      name: libcrypto3
-      type: apk
-  - vulnerability: CVE-2026-107493
-    package:
-      name: libssl3
-      type: apk
-  - vulnerability: CVE-2026-84786
-    package:
-      name: libcrypto3
-      type: apk
-  - vulnerability: CVE-2026-84786
-    package:
-      name: libssl3
       type: apk

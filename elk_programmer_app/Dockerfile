@@ -5,8 +5,14 @@ FROM ${BUILD_FROM}
 
 # BUILD_VERSION comes from the Supervisor (the app's config.yaml version). The
 # default source installs the programmer wheel that the release of that same
-# version published, checked against the release's SHA256SUMS; CI passes
-# ELK_PROGRAMMER_SOURCE=git with a commit ref to scan a pull request's image.
+# version published, checked against the release's SHA256SUMS. Its dependencies
+# come from that release's constraints.txt (also in SHA256SUMS) and pip runs in
+# hash-checking mode, so every installed file is pinned by digest. It is passed
+# with -r, not -c: older pip (25.1 tested) does not take hashes from a
+# constraints file and rejects the install, and the venv pip is whatever the
+# base ships. CI passes ELK_PROGRAMMER_SOURCE=git with a commit ref to scan a
+# pull request's image; it installs the same hash-pinned constraints from that
+# commit, so the scan sees the dependency set a release would ship.
 ARG BUILD_VERSION="0.0.0"
 ARG ELK_PROGRAMMER_SOURCE="release"
 ARG ELK_PROGRAMMER_REF="main"
@@ -34,13 +40,25 @@ RUN set -eu; \
     BASE="${ELK_PROGRAMMER_REPO}/releases/download/v${BUILD_VERSION}"; \
     mkdir -p /tmp/release && cd /tmp/release; \
     curl -fsSLO "${BASE}/${WHEEL}"; \
+    curl -fsSLO "${BASE}/constraints.txt"; \
     curl -fsSLO "${BASE}/SHA256SUMS"; \
-    grep " ${WHEEL}\$" SHA256SUMS | sha256sum -c -; \
-    /opt/elk/bin/pip install --no-cache-dir "/tmp/release/${WHEEL}"; \
+    grep " ${WHEEL}\$" SHA256SUMS > checked; \
+    grep " constraints.txt\$" SHA256SUMS >> checked; \
+    sha256sum -c checked; \
+    WHEEL_SHA256="$(grep " ${WHEEL}\$" checked | cut -d ' ' -f 1)"; \
+    printf 'elk-programmer @ file:///tmp/release/%s --hash=sha256:%s\n' "$WHEEL" "$WHEEL_SHA256" > wheel.txt; \
+    /opt/elk/bin/pip install --no-cache-dir --require-hashes -r constraints.txt -r wheel.txt; \
+    /opt/elk/bin/pip check; \
     cd / && rm -rf /tmp/release; \
   else \
     apk add --no-cache git; \
-    /opt/elk/bin/pip install --no-cache-dir "elk-programmer @ git+${ELK_PROGRAMMER_REPO}@${ELK_PROGRAMMER_REF}"; \
+    git init --quiet /tmp/src; \
+    git -C /tmp/src fetch --quiet --depth 1 "${ELK_PROGRAMMER_REPO}" "${ELK_PROGRAMMER_REF}"; \
+    git -C /tmp/src checkout --quiet FETCH_HEAD; \
+    /opt/elk/bin/pip install --no-cache-dir --require-hashes -r /tmp/src/constraints.txt; \
+    /opt/elk/bin/pip install --no-cache-dir --no-deps /tmp/src; \
+    /opt/elk/bin/pip check; \
+    rm -rf /tmp/src; \
     apk del git; \
   fi
 

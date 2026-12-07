@@ -39,6 +39,12 @@
   the same version and verifies its SHA-256 against the release's
   `SHA256SUMS`; releases carry SPDX SBOMs and provenance attestations, and CI
   builds and scans the image before every merge.
+- The image also pins every dependency by digest. Each release carries
+  `constraints.txt`, the hash-pinned runtime dependencies of the wheel,
+  listed in `SHA256SUMS`. The Dockerfile checks it and the wheel against
+  `SHA256SUMS`, installs both with `pip --require-hashes` and runs
+  `pip check`. CI's image scan installs the same pins from the commit under
+  test.
 - Serial connection to the panel from the Home Assistant host (`uart`, a
   serial device option, baud), and release of the `elkm1` integration's
   entries around a session because a serial port is exclusive. Fixes the

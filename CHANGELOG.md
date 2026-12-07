@@ -40,6 +40,22 @@ All notable changes to this project will be documented in this file.
 - The recorder skips the changing list attributes `open_entities`, `open_zones` and
   `system_trouble_status_parsed`.
 
+### Supply chain
+
+- Each release now also carries `constraints.txt`, the hash-pinned runtime
+  dependencies of the programmer wheel, listed in `SHA256SUMS`. The app image
+  checks it against `SHA256SUMS` and installs the wheel and its dependencies
+  in pip hash-checking mode, so every file installed into the app is pinned by
+  digest.
+- The release workflow builds with a read-only token. A separate publish job
+  holds the write, attestation and OIDC permissions and runs no repository
+  code. The build tools (`build`, `setuptools`) are installed hash-checked
+  from `requirements-build.txt`, and setuptools is pinned exactly in
+  `pyproject.toml`.
+- `requirements-programmer.txt` is pinned exactly. Read-only CI checkouts no
+  longer keep the token. Prepare-release treats only a 404 as "no release".
+  Dependabot also watches the app's base image.
+
 ## [2026.09.02.1]
 
 Safety hardening against the manufacturer-published ELK-M1 RS-232 ASCII Protocol v1.90.
