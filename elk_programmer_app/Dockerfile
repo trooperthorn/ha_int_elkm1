@@ -1,7 +1,10 @@
-# 3.24 is a moving tag, so the digest is what the build resolves; bump tag and
-# digest together (docker buildx imagetools inspect). Same base as the HA SOC probe.
-ARG BUILD_FROM=ghcr.io/home-assistant/base:3.24@sha256:93ef607824e3f27e868f11b10938283a98bf880ed57bcf8eaa81c6c2d521f6f5
-FROM ${BUILD_FROM}
+# 3.24 is a moving tag, so the digest is what the build resolves. The digest is a
+# multi-arch index, so this one line serves aarch64 and amd64. Same base as the
+# HA SOC probe. The base is named in FROM itself, not through ARG BUILD_FROM:
+# with no build.yaml the Supervisor passes no BUILD_FROM and the Dockerfile must
+# name its base. A literal FROM is also what Dependabot's docker ecosystem
+# parses, so it bumps tag and digest together.
+FROM ghcr.io/home-assistant/base:3.24@sha256:93ef607824e3f27e868f11b10938283a98bf880ed57bcf8eaa81c6c2d521f6f5
 
 # BUILD_VERSION comes from the Supervisor (the app's config.yaml version). The
 # default source installs the programmer wheel that the release of that same
