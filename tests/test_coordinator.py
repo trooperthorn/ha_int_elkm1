@@ -16,7 +16,7 @@ from homeassistant.exceptions import (
     HomeAssistantError,
     ServiceValidationError,
 )
-from homeassistant.helpers.update_coordinator import UpdateFailed
+from homeassistant.helpers.update_coordinator import UpdateFailed, UpdateFailedUnreachable
 
 from custom_components.elkm1.const import (
     CONF_CONNECTION_TYPE,
@@ -33,6 +33,8 @@ from custom_components.elkm1.helpers.elk.const import (
     ZoneLogicalStatus,
     ZoneType,
 )
+
+COORDINATOR_LOGGER = "custom_components.elkm1.coordinator"
 
 
 def _make_coordinator(hass, **data_overrides) -> ElkDataUpdateCoordinator:
@@ -116,8 +118,8 @@ async def test_async_setup_raises_auth_failed_on_login_failure(hass, _patch_logi
     assert coordinator._elk is None
 
 
-async def test_async_setup_raises_update_failed_on_timeout(hass):
-    """No login event at all (dead link) raises UpdateFailed, not a silent hang."""
+async def test_async_setup_raises_unreachable_on_timeout(hass):
+    """No login event at all (dead link) raises UpdateFailedUnreachable, not a silent hang."""
     with patch(
         "custom_components.elkm1.coordinator.ElkConnectionManager.start",
         lambda self: None,
@@ -127,10 +129,12 @@ async def test_async_setup_raises_update_failed_on_timeout(hass):
 
         with (
             patch.object(coordinator_module, "CONNECT_TIMEOUT", 0.05),
-            pytest.raises(UpdateFailed),
+            pytest.raises(UpdateFailedUnreachable) as exc_info,
         ):
             await coordinator._async_setup()
     assert coordinator._elk is None
+    assert exc_info.value.translation_key == "connect_timeout"
+    assert exc_info.value.translation_placeholders == {"connection_url": "serial://COM3"}
 
 
 @pytest.mark.parametrize("_patch_login", [True], indirect=True)
@@ -869,36 +873,132 @@ def test_build_normalized_data_falls_back_to_a_generic_user_label(hass):
 # --------------------------------------------------------------------------
 
 
-async def test_async_update_data_raises_when_not_connected(hass):
-    coordinator = _make_coordinator(hass)
-    with pytest.raises(UpdateFailed, match="Not connected"):
-        await coordinator._async_update_data()
-
-
-async def test_async_update_data_raises_update_failed_on_timeout(hass):
-    coordinator = _make_coordinator(hass)
+def _panel_answering(*commands: str) -> MagicMock:
+    """A connected panel that answers only the given status requests."""
     elk = MagicMock()
     elk.is_connected.return_value = True
-    coordinator._elk = elk
+    handlers: dict = {}
+    elk.add_handler.side_effect = handlers.__setitem__
+
+    def _send(_message) -> None:
+        for command in commands:
+            if (handler := handlers.pop(command, None)) is not None:
+                handler()
+
+    elk.send.side_effect = _send
+    return elk
+
+
+def _coordinator_records(caplog) -> list[logging.LogRecord]:
+    """The coordinator's own records at info level or above."""
+    return [
+        record
+        for record in caplog.records
+        if record.name == COORDINATOR_LOGGER and record.levelno >= logging.INFO
+    ]
+
+
+async def test_async_update_data_raises_when_not_connected(hass):
+    coordinator = _make_coordinator(hass)
+    with pytest.raises(UpdateFailedUnreachable) as exc_info:
+        await coordinator._async_update_data()
+    assert exc_info.value.translation_key == "not_connected"
+
+
+async def test_async_update_data_raises_unreachable_when_nothing_answers(hass):
+    coordinator = _make_coordinator(hass)
+    coordinator._elk = _panel_answering()
 
     from custom_components.elkm1 import coordinator as coordinator_module
 
     with (
         patch.object(coordinator_module, "POLL_RESPONSE_TIMEOUT", 0.01),
-        pytest.raises(UpdateFailed, match="timed out waiting for"),
+        pytest.raises(UpdateFailedUnreachable) as exc_info,
     ):
         await coordinator._async_update_data()
+    assert exc_info.value.translation_key == "refresh_timeout"
+    assert exc_info.value.translation_placeholders == {"missing": "AS, AZ, CS, LW, SS"}
 
 
-async def test_async_update_data_raises_update_failed_when_send_fails(hass):
+async def test_async_update_data_partial_reply_stays_update_failed(hass):
+    """A panel that answered part of the refresh is reachable, so the timeout
+    waiting for the rest stays UpdateFailed."""
+    coordinator = _make_coordinator(hass)
+    coordinator._elk = _panel_answering("AS")
+
+    from custom_components.elkm1 import coordinator as coordinator_module
+
+    with (
+        patch.object(coordinator_module, "POLL_RESPONSE_TIMEOUT", 0.01),
+        pytest.raises(UpdateFailed) as exc_info,
+    ):
+        await coordinator._async_update_data()
+    assert not isinstance(exc_info.value, UpdateFailedUnreachable)
+    assert exc_info.value.translation_key == "refresh_timeout"
+    assert exc_info.value.translation_placeholders == {"missing": "AZ, CS, LW, SS"}
+
+
+async def test_async_update_data_raises_unreachable_when_send_fails(hass):
     coordinator = _make_coordinator(hass)
     elk = MagicMock()
     elk.is_connected.return_value = True
+    elk.is_paused.return_value = False
     elk.send.side_effect = ConnectionError("disconnected")
     coordinator._elk = elk
 
-    with pytest.raises(UpdateFailed, match="could not be sent"):
+    with pytest.raises(UpdateFailedUnreachable) as exc_info:
         await coordinator._async_update_data()
+    assert exc_info.value.translation_key == "refresh_send_failed"
+    assert exc_info.value.translation_placeholders == {"error": "disconnected"}
+
+
+async def test_async_update_data_refused_while_elkrp_holds_the_panel_stays_update_failed(
+    hass,
+):
+    """ElkRP holding the panel refuses our writes, but the panel is reachable."""
+    coordinator = _make_coordinator(hass)
+    elk = MagicMock()
+    elk.is_connected.return_value = True
+    elk.is_paused.return_value = True
+    elk.send.side_effect = ConnectionError(
+        "ELK-M1 command rejected while ELKRP has the panel paused"
+    )
+    coordinator._elk = elk
+
+    with pytest.raises(UpdateFailed) as exc_info:
+        await coordinator._async_update_data()
+    assert not isinstance(exc_info.value, UpdateFailedUnreachable)
+    assert exc_info.value.translation_key == "refresh_send_failed"
+
+
+async def test_refresh_logs_an_unreachable_panel_once_at_info(hass, caplog):
+    """An unreachable panel is logged once at info level, not as an error per poll."""
+    coordinator = _make_coordinator(hass)
+    caplog.set_level(logging.INFO, logger=COORDINATOR_LOGGER)
+
+    await coordinator.async_refresh()
+    await coordinator.async_refresh()
+
+    assert isinstance(coordinator.last_exception, UpdateFailedUnreachable)
+    [record] = _coordinator_records(caplog)
+    assert record.levelno == logging.INFO
+    assert "is unavailable" in record.getMessage()
+
+
+async def test_refresh_logs_a_partial_reply_as_an_error(hass, caplog):
+    """A refresh the panel answered only in part is logged as an error."""
+    coordinator = _make_coordinator(hass)
+    coordinator._elk = _panel_answering("AS", "AZ")
+    caplog.set_level(logging.INFO, logger=COORDINATOR_LOGGER)
+
+    from custom_components.elkm1 import coordinator as coordinator_module
+
+    with patch.object(coordinator_module, "POLL_RESPONSE_TIMEOUT", 0.01):
+        await coordinator.async_refresh()
+
+    assert type(coordinator.last_exception) is UpdateFailed
+    [record] = _coordinator_records(caplog)
+    assert record.levelno == logging.ERROR
 
 
 async def test_async_update_data_forces_reconnect_after_repeated_silent_timeouts(hass):
@@ -919,13 +1019,13 @@ async def test_async_update_data_forces_reconnect_after_repeated_silent_timeouts
     from custom_components.elkm1 import coordinator as coordinator_module
 
     with patch.object(coordinator_module, "POLL_RESPONSE_TIMEOUT", 0.01):
-        with pytest.raises(UpdateFailed, match="timed out waiting for"):
+        with pytest.raises(UpdateFailedUnreachable):
             await coordinator._async_update_data()
         manager.async_stop.assert_not_called()
         manager.start.assert_not_called()
         assert coordinator._consecutive_poll_timeouts == 1
 
-        with pytest.raises(UpdateFailed, match="timed out waiting for"):
+        with pytest.raises(UpdateFailedUnreachable):
             await coordinator._async_update_data()
 
     manager.async_stop.assert_awaited_once()

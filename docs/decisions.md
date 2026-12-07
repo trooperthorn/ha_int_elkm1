@@ -1,5 +1,27 @@
 # Decisions
 
+## 2026-12-06, an unanswered status refresh is unreachable; a partly answered one is an error
+
+Core 2026.12 adds `UpdateFailedUnreachable`, which the coordinator logs once at info level
+instead of error (developer blog 2026-11-13). The poll path raises it when the panel
+cannot be reached: the transport is down, a status request cannot be written, or the
+refresh times out with no reply to any of `AS`, `AZ`, `CS`, `SS` and `LW`. A refresh that
+times out after the panel answered some of them stays `UpdateFailed`: the panel was
+reachable, so the failure is worth an error. A refresh refused because ElkRP holds the
+panel also stays `UpdateFailed`: the panel reported the ElkRP session in its own `RP`
+message, and the connection refuses our writes until it ends, so the panel is reachable
+but busy. A refresh starved by the integration's own send queue, as in the 2026-09-05
+`MESSAGE_RESPONSE_TIME` incident, also gets no reply and is reported as unreachable; since
+that fix a lost reply holds the queue for at most 1.5 s, well inside the 12 s refresh
+timeout. The connect timeout in `_async_setup` also raises `UpdateFailedUnreachable`; it
+only runs in the first refresh, where `async_setup_entry` turns any failure into
+`ConfigEntryNotReady`. A transport disconnect still goes through `async_set_update_error`,
+which core logs at error level whatever the exception class, so that path keeps
+`UpdateFailed`.
+
+Rejected: treating every refresh timeout as unreachable, which would log a panel that
+answers but drops replies at info level, where it is easy to miss.
+
 ## 2026-12-04: The programmer app trusts identity headers only from the ingress proxy
 
 The app's allow-list read `X-Remote-User-Id` from any request. The header is

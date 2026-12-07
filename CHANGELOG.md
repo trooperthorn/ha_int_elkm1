@@ -65,6 +65,11 @@ All notable changes to this project will be documented in this file.
   version that is not known yet no longer clears the version shown on the device.
 - Changing the entity ID of the remote programming sensor applies in place instead of
   removing and re-adding the entity, ahead of core 2027.11 removing the re-add path.
+- A panel that cannot be reached during a status refresh (no transport, a request that
+  cannot be written, or no reply at all) is logged once at info level instead of as an
+  error. A refresh the panel answered only in part, or one refused while ElkRP holds the
+  panel, is still logged as an error. These refresh errors and the missing serial port
+  check now have translated messages.
 
 ## [2026.09.02.1]
 

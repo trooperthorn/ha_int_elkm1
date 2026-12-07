@@ -131,7 +131,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ElkM1ConfigEntry) -> boo
 
     serial_port = conf.get(CONF_SERIAL_PORT)
     if not serial_port:
-        raise ConfigEntryNotReady("Serial port not configured")
+        raise ConfigEntryNotReady(
+            translation_domain=DOMAIN, translation_key="serial_port_missing"
+        )
     connection_url = f"serial://{serial_port}"
     conf[CONF_CONNECTION_TYPE] = CONNECTION_SERIAL
 

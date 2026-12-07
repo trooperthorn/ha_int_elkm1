@@ -112,6 +112,14 @@ rules:
       calling async_set_updated_data directly, which core does not
       instrument the same way - added an explicit one-time info log there,
       guarded the same way, so both directions log exactly once.
+      Since core 2026.12 the poll path raises UpdateFailedUnreachable when
+      the panel cannot be reached (no transport, a status request that
+      cannot be written, or no reply to any status request), and the
+      coordinator logs the first of those once at info level. A refresh the
+      panel answered only in part, or one refused while ElkRP holds the
+      panel, stays UpdateFailed and logs once at error level. A transport
+      disconnect still logs once at error level, because core's
+      async_set_update_error logs at error for every exception class.
   parallel-updates:
     status: done
     comment: |
@@ -227,12 +235,19 @@ rules:
   exception-translations:
     status: done
     comment: |
-      Every HomeAssistantError/ConfigEntryAuthFailed/ConfigEntryNotReady
+      Every HomeAssistantError (ServiceValidationError, ConfigEntryError,
+      ConfigEntryAuthFailed, ConfigEntryNotReady and UpdateFailed included)
       raised in coordinator.py, __init__.py, alarm_control_panel.py,
-      switch.py, number.py, and services.py now passes
+      switch.py, number.py, services.py, device_action.py and util.py passes
       translation_domain=DOMAIN and a translation_key, with
       translation_placeholders for the ones that embed a value; the English
-      text lives in strings.json's new "exceptions" section (14 keys).
+      text lives in the "exceptions" section of strings.json and
+      translations/en.json (22 keys). The 2026.12 sweep translated the last
+      five raises that still carried a hardcoded message: the coordinator's
+      connect timeout and three refresh failures, and the missing serial
+      port check in async_setup_entry. The UpdateFailed that
+      _handle_disconnected passes to async_set_update_error is not raised,
+      and its English text only reaches the log.
   icon-translations:
     status: done
     comment: |

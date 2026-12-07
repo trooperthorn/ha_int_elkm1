@@ -195,6 +195,23 @@ async def test_setup_entry_raises_config_entry_not_ready_on_first_refresh_failur
     disconnect_mock.assert_awaited_once()
 
 
+async def test_setup_without_a_serial_port_is_not_ready(hass):
+    """An entry with no serial port is retried, with a translated reason."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={"connection_type": "serial", "prefix": ""},
+        version=3,
+        minor_version=1,
+    )
+    entry.add_to_hass(hass)
+
+    assert not await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert entry.state is ConfigEntryState.SETUP_RETRY
+    assert entry.error_reason_translation_key == "serial_port_missing"
+
+
 async def test_setup_entry_reraises_config_entry_auth_failed_unchanged(
     hass, mock_serial_entry
 ):
