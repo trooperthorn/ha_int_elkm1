@@ -49,7 +49,7 @@ jobs:
         with:
           python-version: "3.14"
       - name: Install pinned scanner
-        run: pip install "bandit==1.8.6"
+        run: pip install "bandit==1.9.4"
       - name: Compile Python
         run: python -m compileall -q custom_components tests src tests_programmer
       - name: Bandit medium/high findings
