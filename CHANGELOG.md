@@ -13,6 +13,11 @@ All notable changes to this project will be documented in this file.
   second panel command; every outbound frame is checked the same way.
 - User codes are masked in all frame logging.
 - `set_time` and the programming-session services are admin-only.
+- The ElkRP database importer refuses a table or column name that is not a plain
+  identifier, and any filter other than the account match, before it builds a query.
+- The Security workflow's bandit is pinned to 1.9.4. On Python 3.14, 1.8.6 hit an
+  exception on all but 3 of the files it was given and still passed, so the gate
+  scanned almost nothing.
 
 ### Fixes
 
