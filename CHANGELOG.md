@@ -13,6 +13,8 @@ All notable changes to this project will be documented in this file.
   second panel command; every outbound frame is checked the same way.
 - User codes are masked in all frame logging.
 - `set_time` and the programming-session services are admin-only.
+- The ElkRP database importer refuses a table or column name that is not a plain
+  identifier, and any filter other than the account match, before it builds a query.
 
 ### Fixes
 

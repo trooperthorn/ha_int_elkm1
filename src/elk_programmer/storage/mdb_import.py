@@ -9,6 +9,7 @@ caller, never stored here. See docs/operations.md for how to run this.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any, Protocol
@@ -72,6 +73,28 @@ def connection_string(path: str, password: str, workgroup: str | None = None) ->
     )
 
 
+# Every ElkRP table and column the importer reads (ACCOUNT_COLUMNS and the
+# record specs) is ASCII letters and digits, so nothing that could close the
+# bracket quoting (``]``, ``[``, ``;``, quotes, spaces, control characters)
+# is admitted. 64 is the Jet limit on a name.
+_IDENTIFIER = re.compile(r"[A-Za-z][A-Za-z0-9]{0,63}")
+# The only filters the importer uses; values are always bound parameters.
+_WHERE_CLAUSES = frozenset({"", "[Account] = ?"})
+
+
+def _select_sql(table: str, columns: Iterable[str], where: str) -> str:
+    """Build the importer's one query shape and refuse anything outside it."""
+    names = tuple(columns)
+    for name in (table, *names):
+        if not _IDENTIFIER.fullmatch(name):
+            raise ValueError(f"not a plain table or column name: {name!r}")
+    if where not in _WHERE_CLAUSES:
+        raise ValueError(f"unsupported WHERE clause: {where!r}")
+    cols = ", ".join(f"[{c}]" for c in names)
+    # B608 is safe here only because of the _IDENTIFIER and _WHERE_CLAUSES checks above.
+    return f"SELECT {cols} FROM [{table}]" + (f" WHERE {where}" if where else "")  # nosec B608
+
+
 class OdbcSource:
     """RowSource over pyodbc. Imported lazily so the package works without it."""
 
@@ -83,8 +106,7 @@ class OdbcSource:
     def rows(
         self, table: str, columns: Iterable[str], where: str, params: tuple[Any, ...]
     ) -> list[Mapping[str, Any]]:
-        cols = ", ".join(f"[{c}]" for c in columns)
-        sql = f"SELECT {cols} FROM [{table}]" + (f" WHERE {where}" if where else "")
+        sql = _select_sql(table, columns, where)
         cur = self._conn.cursor()
         cur.execute(sql, params)
         names = [d[0] for d in cur.description]

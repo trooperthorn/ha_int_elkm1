@@ -704,3 +704,25 @@ late push would mark the coordinator successful after the panel went away.
 The extra `async_update_listeners()` on every SD reply is gone; element names
 already arrive through the element callbacks, and the SD handler only joins
 the coalesced push so the last user's name refreshes.
+
+## 2026-12-07, the ElkRP import query's `nosec B608` is backed by a check that runs
+
+bandit 1.9.4, which scans every file here on Python 3.14 (1.8.6 skipped 65
+of 68 with an exception and still passed), flags the importer's one query,
+`SELECT [cols] FROM [table] WHERE ...` in `storage/mdb_import.py`, as B608.
+It was not exploitable: the table and column names come from
+`ACCOUNT_COLUMNS` and the record specs, the filter is either empty or
+`[Account] = ?`, and the account id is a bound parameter. But nothing in
+`OdbcSource.rows` enforced that, so a later caller could have passed a name or
+filter built from input. `_select_sql` now refuses, with a `ValueError`
+naming the value, any table or column name outside `[A-Za-z][A-Za-z0-9]{0,63}`
+(every real name is ASCII letters and digits, so `]`, `[`, `;`, quotes, spaces
+and control characters cannot close the bracket quoting) and any filter outside
+the explicit set `""` and `[Account] = ?`. The `nosec` covers only B608, only
+on the line that builds the string, and its comment names the two checks.
+Tests feed hostile names and filters through `OdbcSource.rows` and run the
+real importer over every spec table and column.
+
+Rejected: a bare `# nosec B608`, which records only that the query was safe
+when it was written, and `-s B608` in the workflow, which would also hide any
+new query.
