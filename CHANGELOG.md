@@ -60,6 +60,11 @@ All notable changes to this project will be documented in this file.
 
 - Home Assistant 2026.12.0 is the minimum version. The test suite runs on
   `pytest-homeassistant` 2026.12.0 and core 2026.12.0, on Python 3.14.2 or later.
+- The panel device is registered from its `DeviceInfo` instead of unpacking it as a
+  dict, which core 2026.12 reports as deprecated and 2027.12 stops accepting. A panel
+  version that is not known yet no longer clears the version shown on the device.
+- Changing the entity ID of the remote programming sensor applies in place instead of
+  removing and re-adding the entity, ahead of core 2027.11 removing the re-add path.
 
 ## [2026.09.02.1]
 

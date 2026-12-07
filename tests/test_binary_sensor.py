@@ -4,7 +4,9 @@ point - see docs/cross_integration.md).
 """
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
+
+from homeassistant.helpers import entity_registry as er
 
 from custom_components.elkm1.binary_sensor import (
     _DEVICE_CLASS_MAP,
@@ -15,10 +17,21 @@ from custom_components.elkm1.binary_sensor import (
     ElkZoneBypassBinarySensor,
     async_setup_entry,
 )
+from custom_components.elkm1.const import DOMAIN
 from custom_components.elkm1.helpers.elk.const import ZoneLogicalStatus, ZoneType
 from custom_components.elkm1.helpers.elk.zones import Zone
 from custom_components.elkm1.models import AreaData, ElkPanelData, ElkRuntimeData
+from custom_components.elkm1.programming import async_get_tracker
 from custom_components.elkm1.protocol import open_openings_by_area
+
+FIRST_REFRESH = (
+    "custom_components.elkm1.coordinator.ElkDataUpdateCoordinator"
+    ".async_config_entry_first_refresh"
+)
+
+
+async def _fake_first_refresh(self) -> None:
+    self.data = ElkPanelData()
 
 
 def _make_zone(index: int, definition: ZoneType, area: int = 0, name: str = "") -> Zone:
@@ -425,3 +438,42 @@ async def test_binary_sensor_async_zone_bypass_threads_the_caller_supplied_code(
     await sensor.async_zone_bypass("1234")
 
     sensor.coordinator.bypass_zone.assert_awaited_once_with(1, "1234")
+
+
+async def test_remote_programming_entity_id_change_applies_in_place(
+    hass, mock_serial_entry
+):
+    """Renaming the remote programming sensor changes its entity_id in place.
+
+    A remove and re-add would run async_added_to_hass again and add the
+    tracker listener a second time.
+    """
+    mock_serial_entry.add_to_hass(hass)
+    with patch(FIRST_REFRESH, _fake_first_refresh):
+        assert await hass.config_entries.async_setup(mock_serial_entry.entry_id)
+        await hass.async_block_till_done()
+
+    registry = er.async_get(hass)
+    old_entity_id = registry.async_get_entity_id(
+        "binary_sensor", DOMAIN, f"{mock_serial_entry.entry_id}_remote_programming"
+    )
+    assert old_entity_id is not None
+    new_entity_id = "binary_sensor.renamed_remote_programming"
+    tracker = async_get_tracker(hass)
+
+    with patch.object(
+        tracker, "async_add_listener", wraps=tracker.async_add_listener
+    ) as add_listener:
+        registry.async_update_entity(old_entity_id, new_entity_id=new_entity_id)
+        await hass.async_block_till_done()
+
+    add_listener.assert_not_called()
+    assert hass.states.get(old_entity_id) is None
+    assert hass.states.get(new_entity_id) is not None
+
+    # The tracker listener still drives the entity under its new entity_id.
+    await tracker.async_claim("elk_programmer", "user-1", "renamed entity test")
+    await hass.async_block_till_done()
+    state = hass.states.get(new_entity_id)
+    assert state is not None
+    assert state.attributes["claimed_by"] == "user-1"

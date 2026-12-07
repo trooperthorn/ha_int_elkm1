@@ -190,9 +190,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ElkM1ConfigEntry) -> boo
         coordinator=coordinator,
     )
 
-    dr.async_get(hass).async_get_or_create(
+    dr.async_get(hass).async_get_or_create_from_info(
         config_entry_id=entry.entry_id,
-        **create_elk_system_device_info(entry, sw_version=coordinator.data.panel_version),
+        device_info=create_elk_system_device_info(
+            entry, sw_version=coordinator.data.panel_version
+        ),
     )
 
     await async_migrate_arm_request_unique_id(hass, entry.entry_id, prefix)
