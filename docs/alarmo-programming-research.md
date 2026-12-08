@@ -4,8 +4,11 @@ Research note, 2026-09-06. Repository: `~/repos/ha_int_elkm1` (version 2026.09.0
 floor core 2026.9.0, harness 0.13.362, Platinum). Alarmo reference: `~/repos/alarmo-reference`
 at v1.10.19 (commit 169e134, 2026-08-09). Protocol reference:
 `~/repos/vendor-docs-reference/docs/elk-m1.md` (RS-232 ASCII Protocol Rev 1.90). Manual:
-`ELK_M1_Installation&Programming_Manual.pdf` in the repository (firmware 5.3.10 era). ElkRP
-decompile: `~/workspace/ElkRP_Feature_Catalog.md`.
+ELK Products' *M1G Installation and Programming*, document L520 Rev. K (8/26/16, current
+with firmware 5.3.10), published by ELK as the
+[M1 Gold Installation Manual](https://www.elkproducts.com/elkdoc/m1-gold-installation-manual/).
+When this note was written the repository carried a copy; it was removed on 2026-12-07
+(see `docs/decisions.md`). ElkRP decompile: `~/workspace/ElkRP_Feature_Catalog.md`.
 
 ## 1. The answer in one paragraph
 
