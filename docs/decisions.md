@@ -1,5 +1,42 @@
 # Decisions
 
+## 2026-12-07, licensed under Apache-2.0 with the Elk Products material carved out
+
+Sean decided on 2026-12-07 to move the repository from MIT to the Apache License 2.0,
+with trooperthorn as the copyright holder in `NOTICE.md` and a Credits section in the
+README. The integration carries code derived from the Home Assistant Core `elkm1`
+integration, which is itself Apache-2.0. Releases up to v2026.12.07.2 stay under MIT;
+the next release is the first under Apache-2.0.
+
+`NOTICE.md` credits each upstream with its license and the version used: elkm1-lib 2.2.15
+(MIT, Glenn Waters), the source of `helpers/elk/`; Home Assistant Core 2026.8.0
+(Apache-2.0); and the Example Home Assistant app repository (Apache-2.0), the source of
+the app's AppArmor profile. Every derived file that can hold a comment now starts with a
+header naming its upstream file and license, because Apache-2.0 section 4 asks for a
+notice in each modified file. The elkm1-lib port had shipped since 2026-09-05 without
+Glenn Waters' MIT notice, which the MIT License requires in every copy, so the notice is
+now kept verbatim in `helpers/elk/LICENSE.elkm1-lib` beside the code it covers.
+
+HACS and the Marketplace install only `custom_components/elkm1`, and `elkm1.zip` is built
+from that directory alone, so a copy of `LICENSE` and of `NOTICE.md` lives there too.
+`tests/test_release_licensing.py` fails if a copy drifts from the root file or if the
+built archive is missing `LICENSE`, `NOTICE.md` or `helpers/elk/LICENSE.elkm1-lib`. The
+programmer wheel lists both files in `license-files`, and the app image gets them through
+the wheel.
+
+Some material is not Sean's to license. The Elk logo in `brand/` was copied unchanged
+from the Home Assistant brands repository, which grants no license; the event and voice
+tables come from ElkRP's `Controls2.mdb` (see the 2026-09-05 entry below); and the
+programmer reproduces ElkRP's field names, bit names, record layouts and fixed key bytes.
+`NOTICE.md` carves all of it out of the Apache grant as Elk Products material used for
+interoperability, the logo as Elk's trademark used only for identification, and names
+every file that contains it, the integration, the programmer, their tests and the
+documents alike.
+
+Rejected: adding `LICENSE` and `NOTICE.md` to the archive at build time instead of
+committing copies under `custom_components/elkm1`, because an install from the tagged tree
+rather than from `elkm1.zip` would then arrive without them.
+
 ## 2026-12-07, the vendor installation manual is cited, not committed
 
 The repository root carried `ELK_M1_Installation&Programming_Manual.pdf`, ELK Products'

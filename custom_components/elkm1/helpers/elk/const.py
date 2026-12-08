@@ -1,3 +1,9 @@
+# This file is derived from elkm1_lib/const.py in elkm1-lib 2.2.15
+# (https://github.com/gwww/elkm1), which is licensed under the MIT License and
+# carries the notice "Copyright (c) 2018 Glenn Waters". The full MIT notice is in
+# LICENSE.elkm1-lib in this directory. This file was modified in this
+# repository, and the modifications are licensed under the Apache License 2.0.
+# See LICENSE and NOTICE.md in custom_components/elkm1/.
 """Enums and sizing constants for the ELK-M1 RS-232 ASCII protocol.
 
 Ported from the (now removed) `elkm1-lib` dependency, verified against

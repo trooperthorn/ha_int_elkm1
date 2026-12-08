@@ -1,3 +1,10 @@
+# The read loop in _entry_read_stream keeps a few lines of the read loop in
+# elkm1_lib/connection.py of elkm1-lib 2.2.15 (https://github.com/gwww/elkm1),
+# which is licensed under the MIT License and carries the notice "Copyright (c)
+# 2018 Glenn Waters". The full MIT notice is in helpers/elk/LICENSE.elkm1-lib.
+# Those lines were modified in this repository, and the modifications are
+# licensed under the Apache License 2.0. See LICENSE and NOTICE.md in
+# custom_components/elkm1/.
 """Entry-owned transport lifecycle for Elk-M1 connections.
 
 Drives `helpers/elk/connection.py`'s `Connection` directly - no more

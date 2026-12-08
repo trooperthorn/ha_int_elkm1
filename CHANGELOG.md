@@ -4,6 +4,18 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Licensing
+
+- The project is now licensed under the Apache License 2.0 instead of MIT. Releases up
+  to v2026.12.07.2 remain under MIT.
+- `NOTICE.md` credits elkm1-lib (MIT), Home Assistant Core and the Example Home
+  Assistant app repository (both Apache-2.0), and carves out the Elk logo and the
+  ElkRP-derived tables and identifiers, which are Elk Products material and not covered
+  by the license. Derived files carry a header naming their upstream source.
+- `elkm1.zip` now ships `LICENSE`, `NOTICE.md` and elkm1-lib's MIT notice
+  (`helpers/elk/LICENSE.elkm1-lib`), and the programmer wheel ships `LICENSE` and
+  `NOTICE.md`.
+
 ### Security
 
 - A missing code no longer falls back to the stored PIN. Disarm and bypass always need

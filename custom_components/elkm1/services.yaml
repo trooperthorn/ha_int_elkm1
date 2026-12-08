@@ -1,3 +1,10 @@
+# This file is derived from homeassistant/components/elkm1/services.yaml in
+# Home Assistant Core 2026.8.0 (https://github.com/home-assistant/core), which is
+# licensed under the Apache License 2.0 and credited to the Home Assistant Core
+# contributors. This file was modified in this repository.
+# The vocabulary options of speak_phrase come from Elk Products and are not
+# covered by that license.
+# See LICENSE and NOTICE.md in this directory.
 alarm_bypass:
   name: Alarm bypass
   description: Bypasses all zones for the area.
