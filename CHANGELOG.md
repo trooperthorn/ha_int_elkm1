@@ -79,6 +79,9 @@ All notable changes to this project will be documented in this file.
   its connectivity (`serial`). The README installs through the Marketplace instead of
   HACS, which Home Assistant blocks from 2026.11, and hides its GitHub-only badges and
   install steps from the Marketplace page.
+- The repository no longer carries a copy of ELK's copyrighted installation manual. The
+  docs cite it as L520 Rev. K and link to ELK's own download page, and `.gitignore` keeps
+  vendor PDFs out.
 
 ## [2026.09.02.1]
 

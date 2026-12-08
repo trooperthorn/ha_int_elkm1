@@ -1,5 +1,24 @@
 # Decisions
 
+## 2026-12-07, the vendor installation manual is cited, not committed
+
+The repository root carried `ELK_M1_Installation&Programming_Manual.pdf`, ELK Products'
+*M1G Installation and Programming* manual (document L520 Rev. K, 8/26/16, current with
+firmware 5.3.10). The manual reserves all rights and forbids reproducing it without ELK's
+written permission, so a public repository that redistributes it is a copyright problem.
+No code, test, or build step reads it, and it added 2.4 MB to every clone. It is removed.
+`protocol.md`, `alarmo-programming-research.md`, and the 2026-09-05 vocabulary entry below
+now cite it by title and revision and link to ELK's
+[M1 Gold Installation Manual](https://www.elkproducts.com/elkdoc/m1-gold-installation-manual/)
+page. On 2026-12-07 the file behind that page was byte-identical to the copy that was
+removed (its MD5 matched the ETag ELK's storage reports), so the page numbers the docs
+cite still hold for the download. `.gitignore` now ignores every PDF, whatever the case of
+its extension: the repository has no PDF of its own, and every PDF its docs name is a
+vendor document that should be linked rather than copied.
+
+The removal changes the current tree only. Earlier commits and release tags still contain
+the file; purging it would rewrite published history, which is a separate decision.
+
 ## 2026-12-07, the manifest lists `serial` as its only connectivity
 
 Core 2026.12 manifests can declare `categories` (developer blog 2026-10-20) and
@@ -375,8 +394,11 @@ the same bug.
 
 ## 2026-09-05, `vocabulary.py` replaced from a document now known to be stale; unresolved
 
-`ELK_VOICE_VOCABULARY` was rewritten from `ELK_M1_Installation&Programming_Manual.pdf`
-Appendix C ("Voice Message Vocabulary *RP only*") after finding the previous table did not
+`ELK_VOICE_VOCABULARY` was rewritten from Appendix C ("Voice Message Vocabulary *RP only*")
+of ELK Products' *M1G Installation and Programming* manual, document L520 Rev. K (8/26/16),
+published by ELK as the
+[M1 Gold Installation Manual](https://www.elkproducts.com/elkdoc/m1-gold-installation-manual/),
+after finding the previous table did not
 match that document at all (different words at nearly every ID, e.g. ID 108 was
 `"alarm"` there vs. `"center"` in Appendix C). That manual's own title page states it is
 "Current with Firmware 5.3.10"; Sean's live panel is 5.3.18. Sean had previously tested

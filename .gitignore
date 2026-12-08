@@ -32,3 +32,10 @@ secrets.yaml
 # Temp
 *.tmp
 temp/
+
+# Vendor documents
+# Manufacturer manuals are copyrighted, so the docs cite them by title and
+# revision and link to the vendor's download page instead of committing a
+# copy. The repository has no PDF of its own. See docs/decisions.md 2026-12-07.
+# The bracket form also matches ".PDF" on case-sensitive file systems.
+*.[Pp][Dd][Ff]

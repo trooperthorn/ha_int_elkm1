@@ -5,13 +5,20 @@ in `protocol_coverage.md`; this file holds the specific numbers and quirks that 
 the code needs to trust it. Each table row says whether the fact was verified against the
 manual or the library, or only carried over from a code comment.
 
+"The installation manual" below means ELK Products' *M1G Installation and Programming*
+manual, document L520 Rev. K (8/26/16, current with firmware 5.3.10). ELK publishes it as
+the [M1 Gold Installation Manual](https://www.elkproducts.com/elkdoc/m1-gold-installation-manual/);
+on 2026-12-07 that download was byte-identical to Rev. K. Page numbers refer to Rev. K, so
+check them again if ELK publishes a later revision. The repository does not carry a copy
+because the manual is ELK's copyrighted work (see `docs/decisions.md` 2026-12-07).
+
 ## Serial link and baud detection
 
 | Fact | Status |
 | --- | --- |
 | The RS-232 ASCII protocol (manual v1.90, section 2) has no command to query or set the baud rate; it is a panel-side Global Programming setting with no handshake and no RTS/CTS honored by the panel | verified against the manual section cited in the original code |
 | Detection therefore sweeps the manufacturer-documented rates on the host and confirms each with a real `vn` reply | verified in `helpers/baud_probe.py` |
-| Sweep order, fastest first: 115200, 38400, 19200, 14400, 9600, 4800, 2400, 1200, 300 (Global Programming G34) | verified: `ELK_M1_Installation&Programming_Manual.pdf` page 36 (Menu 07, option 34, "Baud Rate Port 0") lists exactly these nine selections ("0 or 1=300 baud, 2=1200, 3=2400, 4=4800, 5=9600, 6=14400, 7=19200, 8=38400, and 9=115200") with factory default 115200. That manual calls this the "revert back to" rate for Port 0, meaning the panel can be driven at a different rate mid-session (e.g. by a keypad or ElkRP) and returns to this configured value afterward. The RS-232 protocol spec's own overview line ("baud rate: configurable ... range 9600 to 115200 baud") only describes a narrower range than G34 actually allows; that line is this integration's separate primary source and was not corrected to match, since both are manufacturer documents and the discrepancy is the vendor's, not this code's |
+| Sweep order, fastest first: 115200, 38400, 19200, 14400, 9600, 4800, 2400, 1200, 300 (Global Programming G34) | verified: installation manual (L520 Rev. K) page 36 (Menu 07, option 34, "Baud Rate Port 0") lists exactly these nine selections ("0 or 1=300 baud, 2=1200, 3=2400, 4=4800, 5=9600, 6=14400, 7=19200, 8=38400, and 9=115200") with factory default 115200. That manual calls this the "revert back to" rate for Port 0, meaning the panel can be driven at a different rate mid-session (e.g. by a keypad or ElkRP) and returns to this configured value afterward. The RS-232 protocol spec's own overview line ("baud rate: configurable ... range 9600 to 115200 baud") only describes a narrower range than G34 actually allows; that line is this integration's separate primary source and was not corrected to match, since both are manufacturer documents and the discrepancy is the vendor's, not this code's |
 | Probe reply timeout is 2.0 seconds because the manual notes multi-second command latency is normal for some commands | timeout verified in code; no specific "2.0 seconds" or comparable figure was found in either manual - the statement that multi-second latency is normal remains unverified, distinct from the now-verified baud list above |
 | Panel traffic is asynchronous; the probe ignores valid broadcasts until the requested `VN` reply arrives | verified in code |
 
