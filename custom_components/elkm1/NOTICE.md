@@ -29,8 +29,9 @@ License and carries this copyright notice:
     Copyright (c) 2018 Glenn Waters
 
 Each module in that package derives from the `elkm1_lib` module of the same
-name, except `hub.py`, which derives from `elkm1_lib/elk.py`. The read loop in
-`custom_components/elkm1/helpers/transport.py` keeps a few lines of the read
+name, except `hub.py`, which derives from `elkm1_lib/elk.py`. The read loops in
+`custom_components/elkm1/helpers/transport.py` and
+`custom_components/elkm1/helpers/baud_probe.py` keep a few lines of the read
 loop in `elkm1_lib/connection.py`. The test
 `test_tr_handler_updates_every_field` in `tests/test_elk_thermostats.py` is
 adapted from `test_entry_exit_general` in `test/test_thermostat.py` of the same
