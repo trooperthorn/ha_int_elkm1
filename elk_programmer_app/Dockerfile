@@ -25,7 +25,7 @@ LABEL \
   org.opencontainers.image.title="Elk Programmer" \
   org.opencontainers.image.description="Installer programming for Elk-M1 Gold panels" \
   org.opencontainers.image.source="https://github.com/trooperthorn/ha_int_elkm1" \
-  org.opencontainers.image.licenses="MIT" \
+  org.opencontainers.image.licenses="Apache-2.0" \
   io.hass.type="app" \
   io.hass.version="${BUILD_VERSION}"
 

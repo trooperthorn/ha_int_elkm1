@@ -1,3 +1,7 @@
+# This file is derived from example/apparmor.txt in the Example Home Assistant
+# app repository (https://github.com/home-assistant/apps-example), which is
+# licensed under the Apache License 2.0. This file was modified in this
+# repository. See LICENSE and NOTICE.md at the repository root.
 #include <tunables/global>
 
 profile elk_programmer flags=(attach_disconnected,mediate_deleted) {

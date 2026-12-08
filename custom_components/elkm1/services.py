@@ -1,3 +1,8 @@
+# This file is derived from homeassistant/components/elkm1/services.py in
+# Home Assistant Core 2026.8.0 (https://github.com/home-assistant/core), which is
+# licensed under the Apache License 2.0 and credited to the Home Assistant Core
+# contributors. This file was modified in this repository.
+# See LICENSE and NOTICE.md in this directory.
 """Support the ElkM1 Gold and ElkM1 EZ8 alarm/integration panels."""
 
 from __future__ import annotations

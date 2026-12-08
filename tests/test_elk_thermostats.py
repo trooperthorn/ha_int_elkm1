@@ -1,3 +1,10 @@
+# The test test_tr_handler_updates_every_field in this file is adapted from
+# test_entry_exit_general in test/test_thermostat.py of elkm1-lib 2.2.15
+# (https://github.com/gwww/elkm1), which is licensed under the MIT License and
+# carries the notice "Copyright (c) 2018 Glenn Waters". The full MIT notice is in
+# custom_components/elkm1/helpers/elk/LICENSE.elkm1-lib. The test was modified in
+# this repository, and the modifications are licensed under the Apache License
+# 2.0. See LICENSE and NOTICE.md at the repository root.
 """Unit tests for helpers/elk/thermostats.py's `Thermostat`/`Thermostats`.
 Closes a gap left by the 2026-09-05 elkm1-lib removal (see docs/decisions.md).
 """

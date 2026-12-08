@@ -3,6 +3,7 @@
 <!-- ha-marketplace:exclude-start -->
 ![GitHub Release](https://img.shields.io/github/v/release/trooperthorn/ha_int_elkm1?style=for-the-badge)
 ![Home Assistant](https://img.shields.io/badge/Home_Assistant-2026.12.0-blue.svg?style=for-the-badge)
+![License](https://img.shields.io/github/license/trooperthorn/ha_int_elkm1?style=for-the-badge)
 <!-- ha-marketplace:exclude-end -->
 
 A Home Assistant custom integration for **Elk-M1 Gold** and **M1EZ8** security/automation
@@ -229,3 +230,31 @@ Design rationale, protocol facts, and the release path live under `docs/`; start
 Hardware release qualification is deliberately separate from mocked CI. See
 [`docs/live_qualification.md`](docs/live_qualification.md); a passing config-flow test
 does not prove a live serial panel connection.
+
+## Credits
+
+This project is licensed under the Apache License 2.0. See [LICENSE](LICENSE) for the
+terms and [NOTICE.md](NOTICE.md) for every upstream source. Copies of both ship with the
+integration in `custom_components/elkm1/`, because HACS and the Marketplace install only
+that directory.
+
+The ELK-M1 protocol package in `custom_components/elkm1/helpers/elk/` is a port of
+Glenn Waters' [elkm1-lib](https://github.com/gwww/elkm1) 2.2.15 (MIT). Its MIT notice
+ships beside that code in `LICENSE.elkm1-lib`.
+
+Parts of the integration, including its setup, config flow, sensor, switch and binary
+sensor platforms, services, constants and strings, are derived from the Home Assistant
+Core `elkm1` integration (Apache-2.0) by the Home Assistant Core contributors and its
+code owners @gwww and @bdraco.
+
+The programmer app's AppArmor profile is derived from the
+[Example Home Assistant app repository](https://github.com/home-assistant/apps-example)
+(Apache-2.0).
+
+Some material comes from Elk Products, Inc. and is not covered by this project's license:
+the Elk Products logo in `custom_components/elkm1/brand/`, which is Elk's trademark and is
+used only to identify the supported panel; the event descriptions and voice vocabulary
+taken from the reference tables of Elk's ElkRP software; and the ElkRP names, record
+layouts and key bytes that the Elk Programmer reproduces. They are used only so that this
+project can work with Elk hardware and with ElkRP. NOTICE.md lists every file that
+contains them.
