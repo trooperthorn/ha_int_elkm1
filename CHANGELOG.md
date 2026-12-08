@@ -18,6 +18,10 @@ All notable changes to this project will be documented in this file.
 - The Security workflow's bandit is pinned to 1.9.4. On Python 3.14, 1.8.6 hit an
   exception on all but 3 of the files it was given and still passed, so the gate
   scanned almost nothing.
+- `SECURITY.md` describes the integration as it is now: serial only, codes of 4 to 6
+  digits, no disarm or bypass without the caller's code, and the opt-in stored-PIN
+  arming with its trade-off. It no longer asks reporters to remove M1XEP credentials,
+  and it points to `docs/programmer/security.md` for the Elk Programmer app.
 
 ### Fixes
 
