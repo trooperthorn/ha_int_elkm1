@@ -2,7 +2,7 @@
 ruff==0.17.7
 
 # Type Checking
-mypy==2.4.1
+mypy==2.5.0
 
 # Home Assistant Core & Testing (pytest is pinned by the harness)
 pytest-homeassistant==2026.12.0
