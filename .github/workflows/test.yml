@@ -33,7 +33,7 @@ jobs:
       - name: Install the pinned core
         run: pip install -r requirements-core.txt
       - name: Verify runtime versions
-        run: python -c "from importlib.metadata import version as v; import sys; print(v('homeassistant'), sys.version.split()[0]); sys.exit(v('homeassistant') != '2026.12.0' or sys.version_info < (3, 14, 2))"
+        run: python -c "from importlib.metadata import version as v; import sys; print(v('homeassistant'), sys.version.split()[0]); sys.exit(v('homeassistant') != '2026.12.4' or sys.version_info < (3, 14, 2))"
       - name: Lint
         run: ruff check .
       - name: Type check
