@@ -6,7 +6,8 @@
 # ignores), carries a `reason`, and has a revisit date in that reason. On or
 # after the revisit date, check https://secdb.alpinelinux.org/v3.24/main.json:
 # if the CVE is listed under the package's origin, delete the entry; if not,
-# move the date forward. Last reviewed 2026-12-14. All ten openssl
+# move the date forward. Last reviewed 2027-01-01 (curl, busybox and openssl
+# entries added, see each reason). On 2026-12-14 all ten openssl
 # (libcrypto3/libssl3) entries are gone: CVE-2026-121482 and CVE-2026-124709
 # are fixed in the secdb, and with the openssl that apk upgrade now installs
 # the scan reports no openssl finding for CVE-2026-107494, CVE-2026-107493 or
@@ -20,4 +21,115 @@ ignore:
     reason: "Alpine sqlite-libs, no fixed apk in the 3.24 secdb as of 2026-12-14; apk upgrade picks up the fix. Revisit by 2027-01-14."
     package:
       name: sqlite-libs
+      type: apk
+  # curl 8.23.0-r0, fixed upstream in 8.24.0. The first ten are in code Alpine's
+  # curl does not contain (`curl -V`: OpenSSL is the only TLS library, no scp or
+  # sftp, no HTTP3).
+  - vulnerability: CVE-2026-111483
+    reason: "Alpine curl 8.23.0-r0; needs GnuTLS, wolfSSL, Schannel or Apple SecTrust builds only, which Alpine's curl is not built with. No fixed apk in the 3.24 secdb as of 2027-01-01; apk upgrade picks up the fix. Revisit by 2027-01-15."
+    package:
+      name: curl
+      type: apk
+  - vulnerability: CVE-2026-111484
+    reason: "Alpine curl 8.23.0-r0; needs GnuTLS, wolfSSL, Schannel or Apple SecTrust builds only, which Alpine's curl is not built with. No fixed apk in the 3.24 secdb as of 2027-01-01; apk upgrade picks up the fix. Revisit by 2027-01-15."
+    package:
+      name: curl
+      type: apk
+  - vulnerability: CVE-2026-111953
+    reason: "Alpine curl 8.23.0-r0; needs GnuTLS, wolfSSL, Schannel or Apple SecTrust builds only, which Alpine's curl is not built with. No fixed apk in the 3.24 secdb as of 2027-01-01; apk upgrade picks up the fix. Revisit by 2027-01-15."
+    package:
+      name: curl
+      type: apk
+  - vulnerability: CVE-2026-115528
+    reason: "Alpine curl 8.23.0-r0; needs GnuTLS, wolfSSL, Schannel or Apple SecTrust builds only, which Alpine's curl is not built with. No fixed apk in the 3.24 secdb as of 2027-01-01; apk upgrade picks up the fix. Revisit by 2027-01-15."
+    package:
+      name: curl
+      type: apk
+  - vulnerability: CVE-2026-115529
+    reason: "Alpine curl 8.23.0-r0; needs GnuTLS, wolfSSL, Schannel or Apple SecTrust builds only, which Alpine's curl is not built with. No fixed apk in the 3.24 secdb as of 2027-01-01; apk upgrade picks up the fix. Revisit by 2027-01-15."
+    package:
+      name: curl
+      type: apk
+  - vulnerability: CVE-2026-124332
+    reason: "Alpine curl 8.23.0-r0; needs GnuTLS, wolfSSL, Schannel or Apple SecTrust builds only, which Alpine's curl is not built with. No fixed apk in the 3.24 secdb as of 2027-01-01; apk upgrade picks up the fix. Revisit by 2027-01-15."
+    package:
+      name: curl
+      type: apk
+  - vulnerability: CVE-2026-124335
+    reason: "Alpine curl 8.23.0-r0; needs GnuTLS, wolfSSL, Schannel or Apple SecTrust builds only, which Alpine's curl is not built with. No fixed apk in the 3.24 secdb as of 2027-01-01; apk upgrade picks up the fix. Revisit by 2027-01-15."
+    package:
+      name: curl
+      type: apk
+  - vulnerability: CVE-2026-124334
+    reason: "Alpine curl 8.23.0-r0; needs SCP upload through libssh2, which Alpine's curl is not built with. No fixed apk in the 3.24 secdb as of 2027-01-01; apk upgrade picks up the fix. Revisit by 2027-01-15."
+    package:
+      name: curl
+      type: apk
+  - vulnerability: CVE-2026-125701
+    reason: "Alpine curl 8.23.0-r0; needs HTTP/3 through an HTTP/2 proxy, which Alpine's curl is not built with. No fixed apk in the 3.24 secdb as of 2027-01-01; apk upgrade picks up the fix. Revisit by 2027-01-15."
+    package:
+      name: curl
+      type: apk
+  - vulnerability: CVE-2026-125700
+    reason: "Alpine curl 8.23.0-r0; needs a program that duplicates a libcurl handle after sending mail (library only, not the tool), which Alpine's curl is not built with. No fixed apk in the 3.24 secdb as of 2027-01-01; apk upgrade picks up the fix. Revisit by 2027-01-15."
+    package:
+      name: curl
+      type: apk
+  # These five are in code Alpine's curl does contain, but no curl call in this
+  # image reaches it. Remove sooner if a script starts using one of these.
+  - vulnerability: CVE-2026-111878
+    reason: "Alpine curl 8.23.0-r0; needs an OpenSSL provider selected for the transfer. Not reachable here: the only curl calls in the running image are bashio's plain-HTTP requests to the Supervisor (http://supervisor), with no redirect, upload or TLS; the Dockerfile's release download is `curl -fsSLO` over HTTPS at build time, without -J, uploads or a second transfer. No fixed apk in the 3.24 secdb as of 2027-01-01; apk upgrade picks up the fix. Revisit by 2027-01-15."
+    package:
+      name: curl
+      type: apk
+  - vulnerability: CVE-2026-111952
+    reason: "Alpine curl 8.23.0-r0; needs an OpenSSL provider selected for the transfer. Not reachable here: the only curl calls in the running image are bashio's plain-HTTP requests to the Supervisor (http://supervisor), with no redirect, upload or TLS; the Dockerfile's release download is `curl -fsSLO` over HTTPS at build time, without -J, uploads or a second transfer. No fixed apk in the 3.24 secdb as of 2027-01-01; apk upgrade picks up the fix. Revisit by 2027-01-15."
+    package:
+      name: curl
+      type: apk
+  - vulnerability: CVE-2026-111950
+    reason: "Alpine curl 8.23.0-r0; needs two TLS schemes in one command, with an attacker on the network. Not reachable here: the only curl calls in the running image are bashio's plain-HTTP requests to the Supervisor (http://supervisor), with no redirect, upload or TLS; the Dockerfile's release download is `curl -fsSLO` over HTTPS at build time, without -J, uploads or a second transfer. No fixed apk in the 3.24 secdb as of 2027-01-01; apk upgrade picks up the fix. Revisit by 2027-01-15."
+    package:
+      name: curl
+      type: apk
+  - vulnerability: CVE-2026-111951
+    reason: "Alpine curl 8.23.0-r0; needs `curl -O -J` against a hostile server. Not reachable here: the only curl calls in the running image are bashio's plain-HTTP requests to the Supervisor (http://supervisor), with no redirect, upload or TLS; the Dockerfile's release download is `curl -fsSLO` over HTTPS at build time, without -J, uploads or a second transfer. No fixed apk in the 3.24 secdb as of 2027-01-01; apk upgrade picks up the fix. Revisit by 2027-01-15."
+    package:
+      name: curl
+      type: apk
+  - vulnerability: CVE-2026-111954
+    reason: "Alpine curl 8.23.0-r0; needs a redirected upload that fails, then a non-HTTP transfer in one command. Not reachable here: the only curl calls in the running image are bashio's plain-HTTP requests to the Supervisor (http://supervisor), with no redirect, upload or TLS; the Dockerfile's release download is `curl -fsSLO` over HTTPS at build time, without -J, uploads or a second transfer. No fixed apk in the 3.24 secdb as of 2027-01-01; apk upgrade picks up the fix. Revisit by 2027-01-15."
+    package:
+      name: curl
+      type: apk
+  # busybox httpd copies a request's Proxy header into HTTP_PROXY for its CGI.
+  # Alpine's main busybox is built without the httpd applet (CONFIG_HTTPD is not
+  # set) and busybox-extras is not installed.
+  - vulnerability: CVE-2026-157324
+    reason: "Alpine busybox 1.37.0-r35; httpd applet only, which this image does not contain. No fixed apk in the 3.24 secdb as of 2027-01-01; apk upgrade picks up the fix. Revisit by 2027-01-15."
+    package:
+      name: busybox
+      type: apk
+  - vulnerability: CVE-2026-157324
+    reason: "Alpine busybox 1.37.0-r35; httpd applet only, which this image does not contain. No fixed apk in the 3.24 secdb as of 2027-01-01; apk upgrade picks up the fix. Revisit by 2027-01-15."
+    package:
+      name: busybox-binsh
+      type: apk
+  - vulnerability: CVE-2026-157324
+    reason: "Alpine busybox 1.37.0-r35; httpd applet only, which this image does not contain. No fixed apk in the 3.24 secdb as of 2027-01-01; apk upgrade picks up the fix. Revisit by 2027-01-15."
+    package:
+      name: ssl_client
+      type: apk
+  # OpenSSL rates this one Low: CPU cost in path validation of a certificate with
+  # a non-canonical RFC 3779 extension, only when a verify callback accepts errors.
+  # Fixed in 3.5.11.
+  - vulnerability: CVE-2026-120664
+    reason: "Alpine openssl 3.5.10-r0; the app opens no TLS connection (no caller passes ssl= to TcpTransport.connect; httpx talks only to http://supervisor) and installs no verify callback. No fixed apk in the 3.24 secdb as of 2027-01-01; apk upgrade picks up the fix. Revisit by 2027-01-15."
+    package:
+      name: libcrypto3
+      type: apk
+  - vulnerability: CVE-2026-120664
+    reason: "Alpine openssl 3.5.10-r0; the app opens no TLS connection (no caller passes ssl= to TcpTransport.connect; httpx talks only to http://supervisor) and installs no verify callback. No fixed apk in the 3.24 secdb as of 2027-01-01; apk upgrade picks up the fix. Revisit by 2027-01-15."
+    package:
+      name: libssl3
       type: apk
