@@ -1,0 +1,74 @@
+# Static and dependency security checks on every push and pull request plus a
+# weekly run for new advisories. Each job is a required status check on main.
+name: Security
+# Forgejo copy of .github/workflows/security.yml. These jobs run only on GitHub,
+# after each mirrored push: codeql (CodeQL (GitHub code scanning)); app-image-security (Docker image build).
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "23 7 * * 1"
+
+permissions:
+  contents: read
+
+# A new push to a pull request cancels its outdated run. Every other run gets its
+# own group.
+concurrency:
+  group: security-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+
+  python-security:
+    name: Python static security checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: https://github.com/actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+      - name: Install pinned scanner
+        run: pip install "bandit==1.9.4"
+      - name: Compile Python
+        run: python -m compileall -q custom_components tests src tests_programmer
+      - name: Bandit medium/high findings
+        # B104: in app mode the service binds all interfaces on purpose; only the
+        # Supervisor's ingress proxy can reach the container (docs/programmer/app.md).
+        run: bandit -q -r custom_components/elkm1 src/elk_programmer -ll -s B104
+
+  shell-security:
+    name: ShellCheck app boundary
+    runs-on: ubuntu-latest
+    steps:
+      - uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # GitHub's runner image ships ShellCheck; the Forgejo runner image does not.
+      - name: Install ShellCheck
+        run: apt-get update -qq && apt-get install -y -qq shellcheck
+      - name: Check shell programs
+        # with-contenv shebang, so the shell is declared; SC1091 skips the /usr/lib source that only exists in the image.
+        run: shellcheck --shell=bash --exclude=SC1091 elk_programmer_app/run.sh
+
+  # CodeQL runs only on GitHub. Semgrep takes its place here; findings fail the
+  # job and appear in its log, because Forgejo has no code-scanning view.
+  semgrep:
+    name: Semgrep (python)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: https://github.com/actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+      - name: Install pinned scanner
+        run: pip install "semgrep==1.190.0"
+      - name: Semgrep python ruleset
+        run: semgrep scan --config p/python --error --metrics=off custom_components

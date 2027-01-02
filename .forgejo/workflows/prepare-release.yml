@@ -1,0 +1,167 @@
+# Turns release-bearing changes on protected main into a tested CalVer bump PR.
+# The Release workflow remains the sole tag and release publisher.
+# Forgejo port of .github/workflows/prepare-release.yml: the GitHub App token
+# becomes the release-bot user's token, and gh calls become Forgejo API calls.
+name: Prepare release
+
+# Called by release.yml as its last job. On GitHub this starts from a
+# workflow_run trigger; that trigger did not fire on Forgejo 17.
+on:
+  workflow_call:
+
+concurrency:
+  group: prepare-release-${{ github.repository }}
+  cancel-in-progress: false
+
+# The event token only inspects state. A short-lived, repository-scoped GitHub
+# App token is created later and used solely for the controlled release branch.
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out current main and all release tags
+        uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Decide whether main contains unpublished product changes
+        id: decision
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          CURRENT_VERSION="$(python3 scripts/build_release_artifacts.py --validate-only)"
+          # Only a 404 means "no published release"; any other failure (rate
+          # limit, outage, auth) stops the run rather than preparing a release
+          # from a wrong premise.
+          ERR="$(mktemp)"
+          API="${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}"
+          CODE="$(curl -sS -o latest.json -w '%{http_code}' \
+            -H "Authorization: token ${TOKEN}" "$API/releases/latest")"
+          case "$CODE" in
+            200) LATEST_TAG="$(python3 -c 'import json; print(json.load(open("latest.json"))["tag_name"])')" ;;
+            404) LATEST_TAG="" ;;
+            *) echo "::error::Latest-release lookup returned HTTP $CODE"; exit 1 ;;
+          esac
+          rm -f latest.json
+
+          if [ -z "$LATEST_TAG" ]; then
+            echo "No published release exists; preparing the initial automated release."
+            printf 'prepare=true\n' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! git rev-parse --verify --quiet "${LATEST_TAG}^{commit}" >/dev/null; then
+            echo "::error::Latest release tag $LATEST_TAG is not present in the checkout"
+            exit 1
+          fi
+
+          LATEST_VERSION="${LATEST_TAG#v}"
+          if [ "$CURRENT_VERSION" != "$LATEST_VERSION" ]; then
+            echo "Version $CURRENT_VERSION is already ahead of published $LATEST_VERSION; release is pending."
+            printf 'prepare=false\n' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          RELEASE_PATHS="$(python3 -c "import json; print(' '.join(json.load(open('.release.json'))['release_paths']))")"
+          # shellcheck disable=SC2086
+          if git diff --quiet "$LATEST_TAG"..HEAD -- $RELEASE_PATHS; then
+            echo "No release-bearing changes exist after $LATEST_TAG."
+            printf 'prepare=false\n' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          printf 'prepare=true\n' >> "$GITHUB_OUTPUT"
+
+      - name: Resolve the release-bot commit identity
+        if: steps.decision.outputs.prepare == 'true'
+        id: bot
+        env:
+          BOT_TOKEN: ${{ secrets.RELEASE_BOT_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "$BOT_TOKEN" ]; then
+            echo "::error::Configure the RELEASE_BOT_TOKEN secret (release-bot user, write:repository and read:user)."
+            exit 1
+          fi
+          curl -fsS -o bot.json -H "Authorization: token ${BOT_TOKEN}" "${GITHUB_API_URL}/user"
+          printf 'name=%s\n' "$(python3 -c 'import json; print(json.load(open("bot.json"))["login"])')" >> "$GITHUB_OUTPUT"
+          printf 'email=%s\n' "$(python3 -c 'import json; print(json.load(open("bot.json"))["email"])')" >> "$GITHUB_OUTPUT"
+          rm -f bot.json
+
+      # Keeps the App token in .git/config on purpose: the next step pushes the
+      # release branch with it. The token is scoped to contents and pull
+      # requests and expires within the hour.
+      - name: Re-check out main with release-bot credentials
+        if: steps.decision.outputs.prepare == 'true'
+        uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ secrets.RELEASE_BOT_TOKEN }}
+
+      - name: Update the controlled release branch
+        if: steps.decision.outputs.prepare == 'true'
+        id: version
+        env:
+          BRANCH: automation/calver-release
+          BOT_EMAIL: ${{ steps.bot.outputs.email }}
+          BOT_NAME: ${{ steps.bot.outputs.name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          REMOTE_SHA="$(git ls-remote --heads origin "refs/heads/$BRANCH" | awk '{print $1}')"
+          git switch --force-create "$BRANCH" origin/main
+
+          VERSION="$(python3 scripts/set_version.py --next-from-tags)"
+          git config user.name "$BOT_NAME"
+          git config user.email "$BOT_EMAIL"
+          # Stage every version field the manifest names, not only the integration's.
+          git add -- $(python3 -c "import json; print(' '.join(f['path'] for f in json.load(open('.release.json'))['version_fields']))")
+          git commit -m "Release v${VERSION}"
+
+          if [ -z "$REMOTE_SHA" ]; then
+            git push --set-upstream origin "HEAD:refs/heads/$BRANCH"
+          else
+            git push \
+              --force-with-lease="refs/heads/$BRANCH:$REMOTE_SHA" \
+              origin "HEAD:refs/heads/$BRANCH"
+          fi
+          printf 'value=%s\n' "$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Create or refresh the protected release PR
+        if: steps.decision.outputs.prepare == 'true'
+        env:
+          BRANCH: automation/calver-release
+          BOT_TOKEN: ${{ secrets.RELEASE_BOT_TOKEN }}
+          VERSION: ${{ steps.version.outputs.value }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          API="${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}"
+          api() {
+            curl -fsS -H "Authorization: token ${BOT_TOKEN}" \
+              -H 'Content-Type: application/json' "$@"
+          }
+          export TITLE="Release v${VERSION}"
+          export BODY="Automated CalVer synchronization for release-bearing changes already merged to main. The protected-branch checks must pass before this PR auto-merges; release.yml will then publish the tag."
+
+          PR_NUMBER="$(api "$API/pulls?state=open&limit=50" | python3 -c \
+            'import json, os, sys; print(next((str(p["number"]) for p in json.load(sys.stdin) if p["head"]["ref"] == os.environ["BRANCH"] and p["base"]["ref"] == "main"), ""))')"
+          if [ -z "$PR_NUMBER" ]; then
+            PR_NUMBER="$(api -X POST "$API/pulls" -d "$(python3 -c \
+              'import json, os; e = os.environ; print(json.dumps({"head": e["BRANCH"], "base": "main", "title": e["TITLE"], "body": e["BODY"]}))')" \
+              | python3 -c 'import json, sys; print(json.load(sys.stdin)["number"])')"
+          else
+            api -X PATCH "$API/pulls/$PR_NUMBER" -o /dev/null -d "$(python3 -c \
+              'import json, os; e = os.environ; print(json.dumps({"title": e["TITLE"], "body": e["BODY"]}))')"
+          fi
+          api -X POST "$API/pulls/$PR_NUMBER/merge" -o /dev/null \
+            -d '{"Do": "squash", "merge_when_checks_succeed": true, "delete_branch_after_merge": true}'

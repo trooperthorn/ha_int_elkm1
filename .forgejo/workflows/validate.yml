@@ -1,0 +1,39 @@
+# Catches the class of problem that breaks a HACS install (a manifest or
+# hacs.json HACS cannot parse, a missing required key, a bad domain) before a
+# release is cut. The weekly run catches drift in the validators themselves.
+name: Validate
+# Forgejo copy of .github/workflows/validate.yml. These jobs run only on GitHub,
+# after each mirrored push: hacs (HACS validation (inspects the repository through the GitHub API)).
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+  schedule:
+    - cron: "0 6 * * 1"
+
+permissions:
+  contents: read
+
+# A new push to a pull request cancels its outdated run. Every other run gets its
+# own group. The name is literal because github.workflow names the caller when
+# release.yml reuses a workflow.
+concurrency:
+  group: validate-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+
+  hassfest:
+    name: hassfest (manifest sanity)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The hassfest action shells out to `docker run`, and job containers here have
+      # no Docker socket. Running its image as the step does the same check.
+      - uses: docker://ghcr.io/home-assistant/hassfest:latest
